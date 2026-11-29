@@ -3281,11 +3281,11 @@ function OpportunityPanel({
           Five questions in the order a seller asks them, and the reason the
           drawer no longer opens on a form of twenty fields: a deal is something
           you read before it is something you edit. */}
-      {mode === 'edit' && currentOpportunity && qualifiedForm && (
+      {mode === 'edit' && currentOpportunity && editingOpportunity && qualifiedForm && (
         <DealFirstThingHead
           snapshot={buildCommercialJourneySnapshot({
             ...moneyRecords,
-            opportunity: currentOpportunity,
+            opportunity: editingOpportunity,
             quotes,
             activities: linkedActivities,
             objections,
