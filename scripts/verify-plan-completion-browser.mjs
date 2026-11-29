@@ -345,7 +345,9 @@ async function scenario(named, surface) {
       await related.press('Enter');
       await page.waitForURL(url => url.pathname === '/app/opportunities' && url.searchParams.get('opportunityId') === linkedOpportunity);
       const quoteLink = page.getByRole('link', { name: 'Open quotation', exact: true });
-      await page.getByRole('dialog', { name: 'Opportunity details' }).getByLabel('Status', { exact: true }).selectOption('Won');
+      const statusField = page.getByRole('dialog', { name: 'Opportunity details' })
+        .getByText('Status', { exact: true }).locator('xpath=parent::label').locator('select');
+      await statusField.selectOption('Won');
       assert.equal(await page.getByRole('link', { name: 'Open order checkpoints', exact: true }).count(), 0);
       await quoteLink.press('Enter');
       await page.waitForURL(url => url.pathname === '/app/quotes' && url.searchParams.get('quoteId') === quoteId);

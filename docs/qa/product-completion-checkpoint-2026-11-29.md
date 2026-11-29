@@ -27,11 +27,13 @@ The development baseline is Draft PR #20 at `ce32ed5b553dcd3c549e974b9b0d799b9af
 | Scenario | Expected | Evidence and test boundary | Evaluation |
 | --- | --- | --- | --- |
 | 1. Customer quotation | Capture a request, record deadline, send through the seller's approved channel, inspect the actual quote and next action. | Journey contract distinguishes draft and sent. Chrome opens the exact saved quotation from the deal with keyboard, without a write. | PASS for quote attribution and navigation; complete request-to-response workflow still unverified. |
-| 2. Technical B2B project | Keep supplier dependency open until evidence arrives, then record the user’s follow-up. | Brand-and-supply, external promises, capture facts and commitment contracts exercise constituent steps. | BLOCKED for end-to-end acceptance pending a scenario rehearsal covering receipt, reconciliation and follow-up. |
+| 2. Technical B2B project | Keep supplier dependency open until evidence arrives, then record the user’s follow-up. | Brand-and-supply, capture facts and commitment contracts exercise constituent steps. Local Chrome verified file integrity, manual acceptance of a source claim, duplicate receipt handling and durable reload in External Promises. | BLOCKED for end-to-end acceptance pending a scenario rehearsal covering receipt, reconciliation and follow-up. |
 | 3. Post-quotation ownership | An accepted quote with PO pending stays owned through delivery and collection. | Journey contract checks Pending PO, exact order navigation and Pending Payment. Order-to-cash verifies accepted evidence and milestones. | PASS for deterministic projection; production end-to-end remains gated. |
 | 4. Collection | Due dates and received amounts come from the specific order; follow-up goes to that order. | Journey, order-to-cash and receivables contracts check correct order routing and deterministic balances. | PASS for local contracts; operator/browser rehearsal for payment reconciliation pending. |
 | 5. Unanswered commitment | Unanswered work stays unresolved, with evidence-linked attention and an explicit proposed step. | Commercial Kernel contracts, Review ambiguity/retry Chrome and external promise checks. | PASS for constituent checks; full supplier-to-customer rehearsal pending. |
 | 6. Offline interruption | Durable intent survives uncertain acknowledgement and replay; switching scopes can't expose old evidence. | Browser, PostgreSQL/PostgREST and disposable GoTrue fixture. | PASS for disposable services; G1–G4 hosted BLOCKED. |
+
+The local Daylight suite covered 19 workspace routes and seven public/auth routes at 1,440 px and 390 px, including keyboard focus, overflow and browser errors. The Money consequence smoke exercised the same evidence-backed requirement from the opportunity drawer and the Money view. These use synthetic data.
 
 ## Release manifest and rehearsal
 
