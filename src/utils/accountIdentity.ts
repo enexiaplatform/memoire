@@ -65,6 +65,17 @@ export function sameAccount(left: string, right: string): boolean {
   return Boolean(leftKey && leftKey === accountKey(right));
 }
 
+/** Persisted deal IDs override older account and opportunity labels. */
+export function matchesOpportunityReference(
+  deal: { id?: string; accountName?: string; opportunityName?: string },
+  reference: { opportunityId?: string | null; accountName?: string; opportunityName?: string },
+): boolean {
+  if (reference.opportunityId) return reference.opportunityId === deal.id;
+  const name = normalizeEntityName(deal.opportunityName || '');
+  return Boolean(name && name === normalizeEntityName(reference.opportunityName || '')
+    && sameAccount(deal.accountName || '', reference.accountName || ''));
+}
+
 /**
  * Drops the Vietnamese legal form from the front of a company name.
  *

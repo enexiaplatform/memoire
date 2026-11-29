@@ -1,5 +1,5 @@
-import { Fragment, useEffect, useMemo, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Fragment, useCallback, useEffect, useMemo, useState } from 'react';
+import { Link, useSearchParams } from 'react-router-dom';
 import { Check, ChevronDown, PackageCheck, Search } from 'lucide-react';
 import type { CrmLiteOpportunity } from '../../services/opportunityStore';
 import type { QuoteRecord } from '../../services/quoteStore';
@@ -75,7 +75,10 @@ export function OrderBookPanel({
   const [loadError, setLoadError] = useState('');
   const [stageFilter, setStageFilter] = useState<OrderStage | 'all' | 'overdue'>('all');
   const [search, setSearch] = useState('');
-  const [expandedId, setExpandedId] = useState('');
+  const [searchParams] = useSearchParams();
+  const requestedId = searchParams.get('orderId') || '';
+  const [expandedId, setExpandedId] = useState(requestedId);
+  const focusOrder = useCallback((row: HTMLTableRowElement | null) => { row?.focus(); }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -262,6 +265,8 @@ export function OrderBookPanel({
                   return (
                     <Fragment key={order.opportunityId}>
                       <tr
+                        ref={order.opportunityId === requestedId && expanded ? focusOrder : undefined}
+                        tabIndex={order.opportunityId === requestedId ? -1 : undefined}
                         onClick={() => setExpandedId(expanded ? '' : order.opportunityId)}
                         className={`cursor-pointer align-top transition hover:bg-blue-50/50 ${
                           order.fullyCollected ? 'bg-emerald-50/30' : order.overdue ? 'bg-red-50/30' : 'bg-white'
