@@ -58,6 +58,7 @@ async function scenario(named, surface) {
     const linkedOpportunity = randomUUID();
     const quoteId = randomUUID();
     let opportunityWon = false;
+    let quoteDelivered = false;
     let statusUnavailable = false;
     let legacyReadGate;
     let legacyFailure;
@@ -135,9 +136,10 @@ async function scenario(named, surface) {
         if (req.headers()['x-memoire-data-workspace'] === workspace) return respond([]);
         return respond([{ id: quoteId, user_id: login, updated_at: stamp, payload: {
           id: quoteId, quoteId: 'MEMOIRE-TEST-01', accountName: 'Fixture account', opportunityId: linkedOpportunity,
-          opportunityName: 'Fixture renewal', title: 'Fixture renewal quotation', status: 'Sent',
-          quoteDate: planDate, validUntil: '', amount: 500, currency: 'USD', poStatus: 'None',
-          deliveryStatus: 'Not scheduled', paymentStatus: 'Not requested', createdAt: stamp, updatedAt: stamp,
+          opportunityName: 'Fixture renewal', title: 'Fixture renewal quotation', status: quoteDelivered ? 'Accepted' : 'Sent',
+          quoteDate: planDate, validUntil: '', amount: 500, currency: 'USD', poStatus: quoteDelivered ? 'Received' : 'None',
+          deliveryStatus: quoteDelivered ? 'Delivered' : 'Not scheduled', paymentStatus: quoteDelivered ? 'Due' : 'Not requested',
+          createdAt: stamp, updatedAt: stamp,
         } }]);
       }
       if (path.endsWith('/commercial_incidents') && incidentResponse && req.headers()['x-memoire-data-workspace'] !== workspace) {
@@ -343,6 +345,8 @@ async function scenario(named, surface) {
       await related.press('Enter');
       await page.waitForURL(url => url.pathname === '/app/opportunities' && url.searchParams.get('opportunityId') === linkedOpportunity);
       const quoteLink = page.getByRole('link', { name: 'Open quotation', exact: true });
+      await page.getByRole('dialog', { name: 'Opportunity details' }).getByLabel('Status', { exact: true }).selectOption('Won');
+      assert.equal(await page.getByRole('link', { name: 'Open order checkpoints', exact: true }).count(), 0);
       await quoteLink.press('Enter');
       await page.waitForURL(url => url.pathname === '/app/quotes' && url.searchParams.get('quoteId') === quoteId);
       const quoteDrawer = page.getByRole('dialog', { name: 'Edit quote' });
@@ -356,6 +360,18 @@ async function scenario(named, surface) {
       await page.waitForURL(url => url.pathname === '/app/revenue' && url.searchParams.get('orderId') === linkedOpportunity);
       await page.waitForFunction(() => document.activeElement?.tagName === 'TR'
         && document.activeElement.textContent.includes('Fixture renewal'));
+
+      quoteDelivered = true;
+      await openStatus();
+      await related.press('Enter');
+      const collectionLink = page.getByRole('link', { name: 'Open collection record', exact: true });
+      await collectionLink.waitFor();
+      assert.equal(new URL(await collectionLink.getAttribute('href'), base).searchParams.get('orderId'), linkedOpportunity);
+      await collectionLink.press('Enter');
+      await page.getByRole('tab', { name: 'Collections' }).waitFor();
+      await page.getByRole('listitem').filter({ has: page.getByRole('button', { name: /MEMOIRE-TEST-01.*Fixture renewal/ }) })
+        .getByRole('columnheader', { name: 'Outstanding', exact: true }).waitFor();
+      quoteDelivered = false;
       opportunityWon = false;
 
       reviewOutcomeState = 'open';
