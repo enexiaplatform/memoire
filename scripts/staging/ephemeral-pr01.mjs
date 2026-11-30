@@ -55,8 +55,9 @@ async function verifyScopedPayment(fixture) {
     estimated_value: 1000, currency: 'USD',
   });
   assert.equal(inserted.error?.message, undefined);
-  const browser = await chromium.launch();
+  let browser;
   try {
+    browser = await chromium.launch();
     const context = await browser.newContext({ viewport: { width: 390, height: 844 }, timezoneId: 'UTC', serviceWorkers: 'block' });
     await context.route('**/*', route => new URL(route.request().url()).origin === origin ? route.continue() : route.abort());
     await context.addInitScript(({ session, workspace }) => {
@@ -97,7 +98,15 @@ async function verifyScopedPayment(fixture) {
     await row.getByText(/Ref\. SYNTHETIC-TRANSFER-001/).waitFor();
     results.checks.scoped_payment_reference = 'PASS';
   } finally {
-    await browser.close();
+    await browser?.close();
+    // The opportunity history trigger needs the effective workspace owner.
+    // Remove only this fixture before GoTrue cascades workspace-user deletion.
+    const receipts = await book.scoped.from('order_receivables').delete().eq('id', 'or-' + dealId);
+    assert.equal(receipts.error?.message, undefined);
+    const removed = await book.scoped.from('opportunities').delete().eq('id', dealId).select('id').single();
+    assert.equal(removed.error?.message, undefined);
+    assert.equal(removed.data.id, dealId);
+    results.checks.scoped_payment_cleanup = 'PASS';
   }
 }
 
