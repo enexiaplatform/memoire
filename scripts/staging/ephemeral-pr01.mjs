@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
-import { createHmac, randomBytes } from 'node:crypto';
+import { createHmac, randomBytes, randomUUID } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { createServer } from 'node:http';
 import { existsSync, readFileSync, readdirSync, statSync, mkdirSync, writeFileSync } from 'node:fs';
 import { extname, resolve, sep } from 'node:path';
 import { verifyPr01 } from './verify-pr01.mjs';
+import { chromium } from 'playwright';
 
 const label = 'EPHEMERAL INTEGRATION';
 const artifact = 'ephemeral-evidence/pr01.json';
@@ -43,6 +44,62 @@ const c = {
     assert.match(claims.session_id, /^[a-f0-9-]{36}$/);
   },
 };
+
+async function verifyScopedPayment(fixture) {
+  const [book, sibling] = fixture.books;
+  const dealId = randomUUID();
+  const title = 'Synthetic scanner payment';
+  const inserted = await book.scoped.from('opportunities').insert({
+    id: dealId, user_id: book.owner, title, opportunity_name: title,
+    account_name: 'Fictional Redwood University', status: 'Won', stage: 'Won',
+    estimated_value: 1000, currency: 'USD',
+  });
+  assert.equal(inserted.error?.message, undefined);
+  const browser = await chromium.launch();
+  try {
+    const context = await browser.newContext({ viewport: { width: 390, height: 844 }, timezoneId: 'UTC', serviceWorkers: 'block' });
+    await context.route('**/*', route => new URL(route.request().url()).origin === origin ? route.continue() : route.abort());
+    await context.addInitScript(({ session, workspace }) => {
+      if (sessionStorage.getItem('ephemeral-payment-init')) return;
+      localStorage.setItem('memoire.supabase.auth', JSON.stringify(session));
+      sessionStorage.setItem('memoire.active-data-workspace.v1:' + session.user.id, workspace);
+      sessionStorage.setItem('ephemeral-payment-init', 'true');
+    }, { session: fixture.owner.session, workspace: book.id });
+    const page = await context.newPage();
+    page.setDefaultTimeout(20_000);
+    await page.goto(origin + '/app/revenue?view=collections&orderId=' + dealId);
+    const row = page.locator('li').filter({ has: page.getByRole('button', { name: new RegExp(title) }) });
+    const record = async amount => {
+      await row.getByLabel('Amount (USD)', { exact: true }).fill(String(amount));
+      await row.getByLabel('Payment reference (optional)', { exact: true }).fill('SYNTHETIC-TRANSFER-001');
+      await row.getByRole('button', { name: 'Record', exact: true }).press('Enter');
+    };
+    await record(400);
+    await row.getByText(/Ref\. SYNTHETIC-TRANSFER-001/).waitFor();
+    await record(400);
+    await row.getByText(/already recorded for this order/).waitFor();
+    await record(450);
+    await row.getByRole('alert').filter({ hasText: /Conflicting payment receipt identity/ }).waitFor();
+    const stored = scope => scope.scoped.from('order_receivables').select('payload').eq('id', 'or-' + dealId).maybeSingle();
+    let found;
+    for (let attempt = 0; attempt < 40; attempt++) {
+      const result = await stored(book);
+      assert.equal(result.error?.message, undefined);
+      if (result.data?.payload?.receipts?.length) { found = result.data.payload; break; }
+      await new Promise(resolve => setTimeout(resolve, 500));
+    }
+    assert.equal(found?.opportunityId, dealId);
+    assert.deepEqual(found.receipts.map(receipt => receipt.amount), [400]);
+    const denied = await stored(sibling);
+    assert.equal(denied.error?.message, undefined);
+    assert.equal(denied.data, null);
+    await page.goto(origin + '/app/revenue?view=collections&orderId=' + dealId);
+    await row.getByText(/Ref\. SYNTHETIC-TRANSFER-001/).waitFor();
+    results.checks.scoped_payment_reference = 'PASS';
+  } finally {
+    await browser.close();
+  }
+}
 
 function docker(args, options = {}) {
   return execFileSync('docker', ['--host', 'unix:///var/run/docker.sock', ...args], options);
@@ -224,6 +281,7 @@ try {
       assert.equal(personal.error, null);
       assert.deepEqual(personal.data, []);
       results.checks.review_status_scope = 'PASS';
+      await verifyScopedPayment(fixture);
       console.log(label, results.migration);
     },
   });
