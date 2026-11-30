@@ -59,6 +59,7 @@ async function scenario(named, surface) {
     const quoteId = randomUUID();
     let opportunityWon = false;
     let quoteDelivered = false;
+    let quoteRevision = 0;
     let statusUnavailable = false;
     let legacyReadGate;
     let legacyFailure;
@@ -134,12 +135,13 @@ async function scenario(named, surface) {
       if (fromReview && path.endsWith('/quotes')) {
         assert.equal(req.method(), 'GET', 'opening a quotation must leave its source unchanged');
         if (req.headers()['x-memoire-data-workspace'] === workspace) return respond([]);
-        return respond([{ id: quoteId, user_id: login, updated_at: stamp, payload: {
+        const quoteUpdatedAt = new Date(Date.parse(stamp) + quoteRevision * 1000).toISOString();
+        return respond([{ id: quoteId, user_id: login, updated_at: quoteUpdatedAt, payload: {
           id: quoteId, quoteId: 'MEMOIRE-TEST-01', accountName: 'Fixture account', opportunityId: linkedOpportunity,
           opportunityName: 'Fixture renewal', title: 'Fixture renewal quotation', status: quoteDelivered ? 'Accepted' : 'Sent',
           quoteDate: planDate, validUntil: '', amount: 500, currency: 'USD', poStatus: quoteDelivered ? 'Received' : 'None',
           deliveryStatus: quoteDelivered ? 'Delivered' : 'Not scheduled', paymentStatus: quoteDelivered ? 'Due' : 'Not requested',
-          createdAt: stamp, updatedAt: stamp,
+          createdAt: stamp, updatedAt: quoteUpdatedAt,
         } }]);
       }
       if (path.endsWith('/commercial_incidents') && incidentResponse && req.headers()['x-memoire-data-workspace'] !== workspace) {
@@ -364,6 +366,7 @@ async function scenario(named, surface) {
         && document.activeElement.textContent.includes('Fixture renewal'));
 
       quoteDelivered = true;
+      quoteRevision++;
       await openStatus();
       await related.press('Enter');
       const collectionLink = page.getByRole('link', { name: 'Open collection record', exact: true });
@@ -374,6 +377,7 @@ async function scenario(named, surface) {
       await page.getByRole('listitem').filter({ has: page.getByRole('button', { name: /MEMOIRE-TEST-01.*Fixture renewal/ }) })
         .getByRole('columnheader', { name: 'Outstanding', exact: true }).waitFor();
       quoteDelivered = false;
+      quoteRevision++;
       opportunityWon = false;
 
       reviewOutcomeState = 'open';
