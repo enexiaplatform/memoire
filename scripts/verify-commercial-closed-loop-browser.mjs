@@ -275,6 +275,54 @@ async function rehearsal(width) {
 
     await deal(dealId);
     const dealDialog = page.getByRole('dialog', { name: 'Opportunity details' });
+    await label(dealDialog, 'Stage', 'select').selectOption('Procurement');
+    await button(dealDialog, 'Save Opportunity').click();
+    await page.waitForFunction(id => JSON.parse(localStorage.getItem('memoire.opportunities.v1') || '[]')
+      .some(row => row.id === id && row.stage === 'Procurement' && row.status === 'Active'), dealId);
+    checkpoint('Moved the deal to Procurement while its outcome remained open.');
+
+    await capture('The lab expects to pay the USD 600 balance once its invoice is approved.');
+    assert.equal((await records('orderReceivables')).length, 0, 'A payment promise must not create a receipt.');
+    await go('/app/quotes?quoteId=' + quote.id);
+    const paymentLink = quoteDialog.getByRole('link', { name: 'Record or review payment', exact: true });
+    const paymentHref = new URL(await paymentLink.getAttribute('href'), origin);
+    assert.equal(paymentHref.searchParams.get('opportunityId'), dealId);
+    await paymentLink.press('Enter');
+    const collection = page.locator('li').filter({ has: page.getByRole('button', { name: /SCANNER-01.*Slide scanner/ }) });
+    await collection.waitFor();
+    assert.equal(await page.getByRole('button', { name: /Microscope renewal/ }).count(), 0);
+    checkpoint('A payment promise created no receipt and the quotation link opened only the exact order.');
+
+    const transferReference = 'TEST-TRANSFER-001-'.padEnd(100, 'X');
+    const displayedReference = collection.getByText('Ref. ' + transferReference, { exact: false });
+    const pay = async (amount, ref, day = today) => {
+      await collection.getByLabel('Amount (USD)', { exact: true }).fill(String(amount));
+      await collection.getByLabel('Received on', { exact: true }).fill(day);
+      await collection.getByLabel('Payment reference (optional)', { exact: true }).fill(ref);
+      await button(collection, 'Record').press('Enter');
+    };
+    await pay(400, transferReference);
+    await displayedReference.waitFor();
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), 'Long payment reference overflows Collections');
+    const remove = collection.getByRole('button', { name: 'Remove this payment', exact: true });
+    const removeBounds = await remove.boundingBox();
+    assert.ok(removeBounds && removeBounds.x + removeBounds.width <= width, 'Long reference displaces the payment control');
+    await pay(400, transferReference);
+    await collection.getByText(/already recorded for this order/).waitFor();
+    await pay(450, transferReference);
+    await collection.getByRole('alert').filter({ hasText: 'Conflicting payment receipt identity' }).waitFor();
+    await pay(600, 'NO-RECEIPT', '');
+    await collection.getByRole('alert').filter({ hasText: /date/i }).waitFor();
+    await page.reload();
+    await openCollections(dealId);
+    await displayedReference.waitFor();
+    const receivables = await records('orderReceivables');
+    assert.equal(receivables.find(row => row.opportunityId === dealId).receipts.reduce((sum, row) => sum + row.amount, 0), 400);
+    assert.equal(receivables.some(row => row.opportunityId === otherId), false);
+    await collection.getByText(/600/).first().waitFor();
+    checkpoint('Partial receipt left USD 600 outstanding. Duplicate, conflicting and incomplete input did not change either order.');
+
+    await deal(dealId);
     await label(dealDialog, 'Status', 'select').selectOption('Won');
     await dealDialog.getByText('Why did this happen?', { exact: true }).locator('xpath=ancestor::div[1]').locator('textarea').fill('The lab accepted SCANNER-01 and issued its purchase order.');
     await button(dealDialog, 'Save outcome retro').click();
@@ -282,30 +330,12 @@ async function rehearsal(width) {
       .some(outcome => outcome.opportunityId === id && outcome.outcome === 'Won'), dealId);
     checkpoint('Seller explicitly recorded the outcome for the scanner deal.');
 
-    await openCollections(dealId);
-    const collection = page.locator('li').filter({ has: page.getByRole('button', { name: /SCANNER-01.*Slide scanner/ }) });
-    const pay = async (amount, ref, day = today) => {
-      await collection.getByLabel('Amount (USD)', { exact: true }).fill(String(amount));
-      await collection.getByLabel('Received on', { exact: true }).fill(day);
-      await collection.getByLabel('Payment reference (optional)', { exact: true }).fill(ref);
-      await button(collection, 'Record').press('Enter');
-    };
-    await pay(400, 'TEST-TRANSFER-001');
-    await collection.getByText(/Ref\. TEST-TRANSFER-001/).waitFor();
-    await pay(400, 'TEST-TRANSFER-001');
-    await collection.getByText(/already recorded for this order/).waitFor();
-    await pay(450, 'TEST-TRANSFER-001');
-    await collection.getByRole('alert').filter({ hasText: 'Conflicting payment receipt identity' }).waitFor();
-    await pay(600, 'NO-RECEIPT', '');
-    await collection.getByRole('alert').filter({ hasText: /date/i }).waitFor();
-    await page.reload();
-    await openCollections(dealId);
-    await collection.getByText(/Ref\. TEST-TRANSFER-001/).waitFor();
-    const receivables = await records('orderReceivables');
-    assert.equal(receivables.find(row => row.opportunityId === dealId).receipts.reduce((sum, row) => sum + row.amount, 0), 400);
-    assert.equal(receivables.some(row => row.opportunityId === otherId), false);
-    await collection.getByText(/600/).first().waitFor();
-    checkpoint('Partial receipt left USD 600 outstanding. Duplicate, conflicting and incomplete input did not change either order.');
+    await go('/app/today');
+    const overdue = page.getByRole('link', { name: /Overdue cash/ });
+    await overdue.getByText(/still to come/).waitFor();
+    const stillToCome = await overdue.getByText(/still to come/).textContent();
+    assert.match(stillToCome, /(?:2[,.]6\s*[Kk]|2,600)\s*USD/, 'Today does not match the USD 600 and USD 2,000 Collections balances');
+    checkpoint('Today shows USD 2,600 outstanding across the two orders, consistent with Collections.');
 
     await go('/app/reviews');
     await page.getByRole('heading', { name: 'Review', exact: true }).waitFor();
