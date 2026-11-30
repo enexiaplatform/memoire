@@ -160,10 +160,23 @@ async function rehearsal(width) {
     assert.equal((await records('supplierCommitments'))[0].status, 'open');
     checkpoint('Partial and replayed external evidence remained unaccepted and left the supplier promise open.');
 
+    await deal(dealId);
+    const opportunityDrawer = page.getByRole('dialog', { name: 'Opportunity details' });
+    await reveal(opportunityDrawer, 'Advanced commercial analysis');
+    const requirements = opportunityDrawer.getByLabel('Outcome requirements', { exact: true });
+    await button(requirements, 'Add requirement').click();
+    const customerQuestion = 'Has the lab accepted the verified LIMS configuration?';
+    await label(requirements, 'Required outcome or knowledge', 'textarea').fill('Confirm the configuration with the lab');
+    await label(requirements, 'Question to ask (optional)', 'input').fill(customerQuestion);
+    await button(requirements, 'Record requirement').click();
+    const nextQuestion = requirements.getByText('Next question · Required now', { exact: true }).locator('..');
+    await nextQuestion.getByText(customerQuestion, { exact: true }).waitFor();
+    await nextQuestion.getByText(/No answer recorded/).waitFor();
+    checkpoint('The deal recommends asking the lab about its configuration based on an explicitly recorded requirement.');
+
     await capture('Verified LIMS compatibility against supplier document TECH-SCANNER-01 and the lab configuration.');
     const evidenceSummary = 'Seller checked TECH-SCANNER-01 against the required LIMS settings.';
     await deal(dealId);
-    const opportunityDrawer = page.getByRole('dialog', { name: 'Opportunity details' });
     await reveal(opportunityDrawer, 'Advanced commercial analysis');
     await button(opportunityDrawer, 'Record technical evidence').click();
     await label(opportunityDrawer, 'What was observed?', 'textarea').fill(evidenceSummary);
@@ -186,6 +199,24 @@ async function rehearsal(width) {
     await evidencePicker.selectOption({ label: evidenceSummary + ' · ' + today });
     await button(opportunityDrawer, 'Record condition').click();
     await opportunityDrawer.locator('summary').filter({ hasText: condition }).filter({ hasText: /Supported/ }).waitFor();
+
+    const optionalCondition = 'Remote calibration is included';
+    const contradictingObservation = 'The supplier confirmed that remote calibration must be purchased separately.';
+    await button(opportunityDrawer, 'Record technical evidence').click();
+    await label(opportunityDrawer, 'What was observed?', 'textarea').fill(contradictingObservation);
+    await label(opportunityDrawer, 'Observation date', 'input').fill(today);
+    await label(opportunityDrawer, 'Who supplied this evidence?', 'select').selectOption('self');
+    await button(opportunityDrawer, 'Record evidence').click();
+    await opportunityDrawer.getByText('Evidence recorded. Link it to a condition to support an outcome.', { exact: true }).waitFor();
+    await button(opportunityDrawer, 'Add condition').click();
+    await label(opportunityDrawer, 'Commercial proposition', 'textarea').fill(optionalCondition);
+    await evidencePicker.selectOption({ label: contradictingObservation + ' · ' + today });
+    await label(opportunityDrawer, 'This evidence', 'select').selectOption('contradicts');
+    await button(opportunityDrawer, 'Record condition').click();
+    const conflicting = opportunityDrawer.locator('summary').filter({ hasText: optionalCondition }).filter({ hasText: /Conflicting evidence/ });
+    await conflicting.click();
+    await conflicting.locator('..').getByText(contradictingObservation, { exact: true }).waitFor();
+
     await go('/app/revenue');
     await suppliers.getByRole('button', { name: 'Mark "' + supplierPromise + '" done' }).click();
     assert.equal((await records('supplierCommitments'))[0].status, 'done');
@@ -231,6 +262,7 @@ async function rehearsal(width) {
       await page.waitForFunction(({ id, state }) => JSON.parse(localStorage.getItem('memoire.quotes.v1') || '[]')
         .some(row => row.id === id && row.status === state), { id: quote.id, state });
     }
+    assert.equal((await records('quotes')).find(row => row.id === quote.id).poStatus, 'Pending');
     await capture('The lab accepted the scanner quotation and sent the purchase order.');
     await go('/app/quotes?quoteId=' + quote.id);
     await label(quoteDialog, 'PO', 'select').selectOption('Received');
@@ -277,9 +309,13 @@ async function rehearsal(width) {
 
     await go('/app/reviews');
     await page.getByRole('heading', { name: 'Review', exact: true }).waitFor();
+    await reveal(page, 'How the period was worked');
+    const timeline = page.getByText('Activity timeline', { exact: true }).locator('xpath=ancestor::section[1]');
+    await timeline.getByText(request, { exact: true }).waitFor();
+    await timeline.getByText(activity.summary, { exact: true }).waitFor();
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), 'Review overflows viewport');
     assert.deepEqual(run.errors, []);
-    checkpoint('Returned to Review after reload.');
+    checkpoint('Review shows the original request and the completed customer follow-up in the Activity timeline after reload.');
   } catch (error) {
     run.failure = error.message.slice(0, 1600);
     run.route = new URL(page.url()).pathname;
