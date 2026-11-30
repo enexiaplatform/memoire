@@ -603,7 +603,7 @@ function ReceivableRow({
               <ul className="mt-4 space-y-1.5 border-t border-line-soft pt-3">
                 {record?.receipts.map((receipt) => (
                   <li key={receipt.id} className="flex items-center justify-between gap-3 text-xs">
-                    <span className="text-gray-600">
+                    <span className="min-w-0 break-words text-gray-600">
                       <span className="font-bold text-ink">{formatCurrencyAmount(receipt.amount, receipt.currency || order.currency)}</span>
                       {' on '}{formatSafeBusinessDate(receipt.receivedOn)}
                       {receipt.receivedOn > todayDateKey() ? ' · Future date: excluded from received totals' : ''}
@@ -614,7 +614,7 @@ function ReceivableRow({
                     <button
                       type="button"
                       onClick={() => onRecordsChanged(removePaymentReceipt(order.opportunityId, receipt.id))}
-                      className="inline-flex items-center gap-1 text-gray-400 hover:text-red-600"
+                      className="inline-flex shrink-0 items-center gap-1 text-gray-400 hover:text-red-600"
                       aria-label="Remove this payment"
                     >
                       <Trash2 className="h-3.5 w-3.5" />
