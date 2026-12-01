@@ -3134,6 +3134,8 @@ function OpportunityPanel({
   // Declared before the early return below: a hook after a conditional return is
   // a different hook order on every open and close of this panel.
   const [accountFieldLeft, setAccountFieldLeft] = useState(false);
+  const [drawerParams] = useSearchParams();
+  const reviewEvidence = drawerParams.get('reviewEvidence') === '1' && drawerParams.get('opportunityId') === editingOpportunity?.id;
   const { ref: drawerRef, dialogProps } = useModalDrawer({
     onClose,
     label: mode === 'add' ? 'Add opportunity' : 'Opportunity details',
@@ -3335,7 +3337,7 @@ function OpportunityPanel({
         <Field label="Next action date" type="date" value={form.nextActionDate} onChange={(value) => update('nextActionDate', value)} />
       </section>
       {mode === 'edit' && editingOpportunity && !isLeadStage(editingOpportunity.stage) && (
-        <details className="mt-4 rounded-lg border border-line p-3"><summary className="cursor-pointer text-sm font-semibold">Advanced commercial analysis · forecast, scenarios and obligations</summary><CommercialStatePanel key={editingOpportunity.id} opportunity={editingOpportunity} accounts={accounts} userId={dataUserId} sampleDataActive={sampleDataActive} activities={linkedActivities} /></details>
+        <details open={reviewEvidence || undefined} className="mt-4 rounded-lg border border-line p-3"><summary className="cursor-pointer text-sm font-semibold">Advanced commercial analysis · forecast, scenarios and obligations</summary><CommercialStatePanel key={editingOpportunity.id} opportunity={editingOpportunity} accounts={accounts} userId={dataUserId} sampleDataActive={sampleDataActive} activities={linkedActivities} /></details>
       )}
 
       {/* What changed. The canonical delta, scoped to this deal - an

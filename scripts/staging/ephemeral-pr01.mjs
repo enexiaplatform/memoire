@@ -242,6 +242,11 @@ try {
     attestTarget: async () => ({ commit: sha, planCompletionEnabled: process.env.PLAN_COMPLETION_ENABLED === 'true' }),
     setFlag: enabled => { process.env.PLAN_COMPLETION_ENABLED = String(enabled); },
     afterRevocation: async (fixture) => {
+      const revoked = await fetch(origin + '/auth/v1/user', {
+        headers: { apikey: c.anon, Authorization: 'Bearer ' + fixture.outsider.session.access_token },
+      });
+      assert.ok(revoked.status === 401 || revoked.status === 403, 'The supplier context Auth lookup must reject a revoked session.');
+      results.checks.supplier_context_auth_revocation = 'PASS';
       const denied = await fetch(restOrigin + '/rpc/memoire_review_plan_status', {
         headers: { Authorization: 'Bearer ' + fixture.outsider.session.access_token },
       });
@@ -290,6 +295,20 @@ try {
       assert.equal(personal.error, null);
       assert.deepEqual(personal.data, []);
       results.checks.review_status_scope = 'PASS';
+      const promiseId = 'synthetic-supplier-context-' + randomUUID();
+      const inserted = await book.scoped.from('supplier_commitments').insert({ user_id: book.owner, id: promiseId,
+        payload: { id: promiseId, brand: 'Fictional Supplier', label: 'Provide compatibility', party: 'supplier' } });
+      assert.equal(inserted.error, null);
+      const promises = scoped => scoped.from('supplier_commitments').select('payload').eq('id', promiseId).maybeSingle();
+      assert.equal((await promises(book.scoped)).data?.payload?.label, 'Provide compatibility');
+      for (const client of [fixture.books[1].scoped, fixture.outsider.account]) {
+        const rejected = await promises(client);
+        assert.equal(rejected.error, null);
+        assert.equal(rejected.data, null);
+      }
+      const removed = await book.scoped.from('supplier_commitments').delete().eq('id', promiseId);
+      assert.equal(removed.error, null);
+      results.checks.supplier_context_scope = 'PASS';
       await verifyScopedPayment(fixture);
       console.log(label, results.migration);
     },

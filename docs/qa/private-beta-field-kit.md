@@ -2,6 +2,8 @@
 
 **Status: internal rehearsal only.** Recruit three to five participants only after the owner approves the cohort, consent language, isolated target and release scope. Use the existing [product checkpoint](product-completion-checkpoint-2026-11-29.md) for capability and release boundaries.
 
+The [founder rehearsal](founder-commercial-day.md) contains the local launcher, practice statements and morning-to-evening acceptance script.
+
 ## Recruit
 
 Select individual technical B2B sellers or account managers who handle at least one active quotation, one dependency on another party, and post-quote follow-through. Include someone who works from a phone as well as a desktop. Exclude anyone who would need to enter sensitive customer information to participate. Assign participant codes B01–B05. Keep the contact list separate from observations.
@@ -56,6 +58,12 @@ Ask individually which task occurs every week, how they handled it before, what 
 | Zero critical integrity, authorization or isolation failures | Incident count and outcome |
 
 With three to five participants, always show the denominator and raw counts. These thresholds require owner approval and do not imply population retention or willingness to pay.
+
+## First subscription hypothesis
+
+The first audience is an individual technical B2B seller who personally coordinates supplier answers, commitments, quotes, orders and collection follow-ups across multiple customer accounts. The recurring job is to recover the exact source and next action before the next customer conversation. First-session value is finding one evidence-backed next action after Capture. Weekly value is seeing what advanced, what is still blocked and what must be followed up.
+
+Reliable capture and retrieval, explicit next actions, safe reconciliation, export/recovery and workspace isolation are required for the first offer. Billing, enterprise administration and autonomous dispatch stay deferred. Existing activation and product analytics cover milestones and surface usage without recording business content. Assisted completion, weekly return, recurring value and actual subscription conversion need separate observations. Test whether sellers can distinguish a supplier declaration from verified evidence, whether it saves repeated context reconstruction, and whether the benefit is worth the proposed price. Record answers without treating stated intent as a sale.
 
 ## Defect triage
 

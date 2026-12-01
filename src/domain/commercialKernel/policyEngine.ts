@@ -11,7 +11,7 @@ import type { CommercialCondition } from './commercialCondition.ts';
 import { deriveKnownBlockers, type CommercialDependency } from './commercialDependency.ts';
 import { deriveCommercialTime } from './deriveCommercialTime.ts';
 import type { CommercialTimingAssertion } from './commercialTiming.ts';
-import { todayDateKey } from '../../utils/safeDate.ts';
+import { isValidBusinessDate, todayDateKey } from '../../utils/safeDate.ts';
 import { deriveForecastPortfolio } from './deriveForecastDefensibility.ts';
 import {
   projectCurrentEvidence,
@@ -82,6 +82,7 @@ export type Recommendation = {
   href: string;
   requirementId?: string;
   requirementRole?: OutcomeRequirement['role'];
+  verifiedPrerequisiteId?: string;
   conditionState?: string;
   question?: string;
   dependencyPath?: string[];
@@ -191,7 +192,7 @@ export function evaluateCommercialPolicies(input: PolicyInput): Recommendation[]
     ),
     ...quoteRules(input.quotes.filter(isVisible), todayKey, thresholds, calculatedAt),
     ...coverageRules(input.coverage, thresholds, calculatedAt),
-    ...requirementQuestionRules(input, calculatedAt, isVisible, leadIds),
+    ...requirementQuestionRules(input, todayKey, calculatedAt, isVisible, leadIds),
     ...timingTargetRules(input, todayDateKey(today), calculatedAt, isVisible, leadIds),
     ...forecastBasisRules(input, todayDateKey(today), calculatedAt, isVisible, leadIds),
     ...incidentResponseRules(input, calculatedAt),
@@ -272,7 +273,7 @@ function timingTargetRules(input:PolicyInput,todayKey:string,calculatedAt:string
 
 /** One explicitly declared, unresolved required-now question per open deal.
  * A small portfolio cap keeps questions from crowding dated money work on Today. */
-function requirementQuestionRules(input: PolicyInput, calculatedAt: string, isVisible: (r:{isSample?:boolean})=>boolean, leadIds:Set<string>): Recommendation[] {
+function requirementQuestionRules(input: PolicyInput, todayKey: string, calculatedAt: string, isVisible: (r:{isSample?:boolean})=>boolean, leadIds:Set<string>): Recommendation[] {
   const inCurrentWorkspace=(r:{isSample?:boolean})=>isVisible(r) && Boolean(r.isSample)===Boolean(input.includeSampleRecords);
   const opportunities = new Map(input.opportunities.filter(inCurrentWorkspace).map(o => [o.id,o]));
   const grouped = new Map<string, ReturnType<typeof projectOutcomeRequirements>>();
@@ -280,13 +281,17 @@ function requirementQuestionRules(input: PolicyInput, calculatedAt: string, isVi
   for(const edge of (input.dependencies||[]).filter(inCurrentWorkspace)) {
     const list=dependenciesByOpportunity.get(edge.opportunityId)||[];list.push(edge);dependenciesByOpportunity.set(edge.opportunityId,list);
   }
-  for (const reading of projectOutcomeRequirements((input.requirements || []).filter(inCurrentWorkspace), (input.conditions || []).filter(inCurrentWorkspace), (input.evidence || []).filter(inCurrentWorkspace))) {
+  const evidence = (input.evidence || []).filter(item => inCurrentWorkspace(item) && isValidBusinessDate(item.observedAt)
+    && item.observedAt <= todayKey && Date.parse(item.recordedAt) <= Date.parse(calculatedAt));
+  const evidenceById = new Map(evidence.map(row => [row.id, row]));
+  for (const reading of projectOutcomeRequirements((input.requirements || []).filter(inCurrentWorkspace), (input.conditions || []).filter(inCurrentWorkspace), evidence)) {
     const r=reading.requirement; const opportunity=opportunities.get(r.opportunityId);
     if (!opportunity || opportunity.status !== 'Active' || leadIds.has(r.opportunityId)) continue;
     const list=grouped.get(r.opportunityId) || []; list.push(reading); grouped.set(r.opportunityId,list);
   }
   return [...grouped.entries()].sort(([a],[b])=>a.localeCompare(b)).map(([opportunityId,readings])=>{
-    const known=deriveKnownBlockers(opportunityId,readings,dependenciesByOpportunity.get(opportunityId)||[]);
+    const dependencies = dependenciesByOpportunity.get(opportunityId) || [];
+    const known=deriveKnownBlockers(opportunityId,readings,dependencies);
     if(known.integrity!=='valid') return null;
     const leafIds=new Set(known.blockers.map(b=>b.reading.requirement.id));
     const reading=nextBestQuestion(readings.filter(r=>leafIds.has(r.requirement.id))); if (!reading) return null;
@@ -294,15 +299,31 @@ function requirementQuestionRules(input: PolicyInput, calculatedAt: string, isVi
     const path=blocker.paths[0];
     const opportunity=opportunities.get(opportunityId)!; const r=reading.requirement;
     const status=reading.conditionState === 'contradicted' ? 'Conflicting evidence' : reading.conditionState === 'unknown' ? 'No answer is recorded' : reading.conditionState === 'assumed' ? 'Only an assumption is recorded' : 'The proposition is still being tested';
+    const verified = dependencies.filter(edge => edge.lifecycle === 'active' && edge.dependentRequirementId === r.id)
+      .sort((a, b) => a.id.localeCompare(b.id)).flatMap(edge => {
+        const prerequisite = readings.find(row => row.requirement.id === edge.prerequisiteRequirementId);
+        const condition = prerequisite?.condition;
+        if (prerequisite?.resolution !== 'resolved' || !condition || prerequisite.requirement.lifecycle !== 'active'
+          || condition.opportunityId !== opportunityId || r.userId !== prerequisite.requirement.userId
+          || (opportunity.userId ?? null) !== r.userId) return [];
+        const sources = prerequisite.sourceEvidenceIds.map(id => evidenceById.get(id)).filter((item): item is CommercialEvidence => Boolean(item
+          && item.userId === r.userId && item.accountId === r.accountId && item.opportunityId === opportunityId
+          && item.category === 'technical_outcome' && (item.providedBy === 'self' || item.providedBy === 'internal')));
+        return sources.length ? [{ edge, prerequisite, condition, sources }] : [];
+      });
+    const context = verified[0];
+    const reasonText = path.requirementIds.length > 1
+      ? `${opportunity.opportunityName} is waiting for “${r.expectedOutcome}”; ${path.requirementIds.slice(1).map(id=>readings.find(item=>item.requirement.id===id)?.requirement.expectedOutcome).filter(Boolean).join(' → ')} requires this prerequisite. ${status}.`
+      : `${status} for required outcome “${r.expectedOutcome}” on ${opportunity.opportunityName}.`;
     return {id:`${r.id}:question`,reasonCode:'OUTCOME_REQUIREMENT_QUESTION' as const,
-      reasonText:path.requirementIds.length>1
-        ? `${opportunity.opportunityName} is waiting for “${r.expectedOutcome}”; ${path.requirementIds.slice(1).map(id=>readings.find(item=>item.requirement.id===id)?.requirement.expectedOutcome).filter(Boolean).join(' → ')} requires this prerequisite. ${status}.`
-        : `${status} for required outcome “${r.expectedOutcome}” on ${opportunity.opportunityName}.`,
-      sourceRecordIds:[r.id,...path.dependencyIds,...(r.conditionId?[r.conditionId]:[]),...reading.sourceEvidenceIds],threshold:0,
+      reasonText: context ? `Recorded technical evidence supports “${context.prerequisite.requirement.expectedOutcome}”. ${reasonText}` : reasonText,
+      sourceRecordIds:[...new Set([r.id,...path.dependencyIds,...(r.conditionId?[r.conditionId]:[]),...reading.sourceEvidenceIds,
+        ...(context ? [context.edge.id, context.prerequisite.requirement.id, context.condition.id, ...context.sources.map(item => item.id)] : [])])],threshold:0,
       severity:'medium' as const,recommendedAction:'Resolve this question',question:requirementQuestion(reading),calculatedAt,
       accountName:opportunity.accountName,opportunityId,requirementId:r.id,requirementRole:r.role,conditionState:reading.conditionState,
+      verifiedPrerequisiteId:context?.prerequisite.requirement.id,
       dependencyPath:path.requirementIds,
-      href:`/app/opportunities?opportunityId=${encodeURIComponent(opportunityId)}`};
+      href:`/app/opportunities?opportunityId=${encodeURIComponent(opportunityId)}${context ? '&reviewEvidence=1' : ''}`};
   }).filter((r):r is NonNullable<typeof r>=>r!==null);
 }
 

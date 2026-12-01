@@ -239,7 +239,7 @@ export function SalesReviewsPage() {
                 workspace={teamWorkspace} returnItemId={returnItemId} onRetry={reviewPlan.retry} />}
               <TeamCoordinationPanel key={'team-'+attentionScope} scope={reviewScope} commitments={teamCommitments} opportunities={teamWorkspace?.opportunities||[]}/>
               <SharedWorkspacesPanel key={'shared-'+attentionScope} scope={reviewScope} commitments={teamCommitments}/>
-              <ExternalPromisesPanel key={'external-'+attentionScope} scope={reviewScope} commitments={teamCommitments}/>
+              <ExternalPromisesPanel key={'external-'+attentionScope} scope={reviewScope} commitments={teamCommitments} workspace={teamWorkspace} workspaceUnavailable={attentionUnavailable}/>
               <FederatedThreadsPanel key={'federated-'+attentionScope} scope={reviewScope}/>
               <CrossCompanyStatePanel key={'cross-company-'+attentionScope} scope={reviewScope}/>
               <ThreadsSection title="Threads to look at" description="Quietest first" limit={4} />

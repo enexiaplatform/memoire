@@ -136,6 +136,7 @@ jobs:
           curl --silent --fail http://127.0.0.1:4924/ > /dev/null
           MEMOIRE_JOURNEY_EVIDENCE="$RUNNER_TEMP/memoire-journey" node scripts/verify-commercial-closed-loop-browser.mjs --system-chrome
           MEMOIRE_JOURNEY_EVIDENCE="$RUNNER_TEMP/memoire-activation" node scripts/verify-commercial-closed-loop-browser.mjs --system-chrome --activation-only
+          MEMOIRE_FOUNDER_EVIDENCE="$RUNNER_TEMP/memoire-founder-day.json" node scripts/verify-founder-commercial-day.mjs --system-chrome
       - uses: actions/upload-artifact@v4
         if: always() && github.event_name == 'push' && github.ref == 'refs/heads/codex/memoire-development'
         with:
@@ -143,6 +144,7 @@ jobs:
           path: |
             ${{ runner.temp }}/memoire-journey*.json
             ${{ runner.temp }}/memoire-activation.json
+            ${{ runner.temp }}/memoire-founder-day.json
             ${{ runner.temp }}/memoire-journey-vite.log
           retention-days: 7
 
