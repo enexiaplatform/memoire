@@ -332,9 +332,12 @@ async function rehearsal(width) {
 
     await go('/app/today');
     const overdue = page.getByRole('link', { name: /Overdue cash/ });
-    await overdue.getByText(/still to come/).waitFor();
-    const stillToCome = await overdue.getByText(/still to come/).textContent();
-    assert.match(stillToCome, /(?:2[,.]6\s*[Kk]|2,600)\s*USD/, 'Today does not match the USD 600 and USD 2,000 Collections balances');
+    const aging = overdue.getByRole('img', { name: /Not overdue \/ date to confirm:\s*(?:2[,.]6\s*[Kk]|2,600)\s*USD/ });
+    await aging.waitFor({ state: 'attached' }).catch(async error => {
+      console.error('Expected USD 2,600 outstanding in the Today aging chart.', await overdue.allTextContents(),
+        await overdue.locator('[role="img"]').evaluateAll(rows => rows.map(row => row.getAttribute('aria-label'))));
+      throw error;
+    });
     checkpoint('Today shows USD 2,600 outstanding across the two orders, consistent with Collections.');
 
     await go('/app/reviews');

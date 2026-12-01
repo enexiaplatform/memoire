@@ -126,7 +126,8 @@ jobs:
       - name: Rehearse the commercial journey and first session in Chrome
         if: github.event_name == 'push' && github.ref == 'refs/heads/codex/memoire-development'
         run: |
-          env -i PATH="$PATH" HOME="$HOME" CI=true npm run dev -- --host 127.0.0.1 --port 4924 --strictPort > "$RUNNER_TEMP/memoire-journey-vite.log" 2>&1 &
+          env -i PATH="$PATH" HOME="$HOME" CI=true npm run build
+          env -i PATH="$PATH" HOME="$HOME" CI=true npm run preview -- --host 127.0.0.1 --port 4924 --strictPort > "$RUNNER_TEMP/memoire-journey-vite.log" 2>&1 &
           pid=$!
           trap 'kill "$pid" 2>/dev/null || true' EXIT
           for attempt in {1..30}; do
