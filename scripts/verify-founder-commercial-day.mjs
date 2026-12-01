@@ -41,7 +41,12 @@ try {
     try {
       // This is the only scripted navigation. Every subsequent transition uses the UI.
       await page.goto(new URL('/app/today', base).href);
-      await page.getByRole('link', { name: /Overdue cash/ }).getByText(/order late/).waitFor();
+      const cash = page.getByRole('link', { name: /Overdue cash/ });
+      const confirmedCash = cash.filter({ hasText: /600\s*USD\s*1 order late/ });
+      await confirmedCash.waitFor({ state: 'attached' }).catch(async error => {
+        console.error('Expected USD 600 past due in the founder fixture.', await cash.allTextContents(), page.url());
+        throw error;
+      });
       if (baseline) {
         await navigate('Review');
         await click(details(page, 'What this leaves for next week'));
