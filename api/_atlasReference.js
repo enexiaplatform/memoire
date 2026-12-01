@@ -106,11 +106,14 @@ export function atlasReceiver({
         clientForToken,
       );
       if (scope?.ownerId !== m.owner) reject(404);
+      const edgeKey = process.env.MEMOIRE_ATLAS_EDGE_KEY;
+      if (edgeKey && origin.protocol !== "https:") reject(503);
       async function call(path, body) {
         const reply = await fetchImpl(new URL(path, origin), {
           method: body ? "POST" : "GET",
           headers: {
             authorization: "Bearer " + key,
+            ...(edgeKey && { "x-vercel-protection-bypass": edgeKey }),
             ...(body ? { "content-type": "application/json" } : {}),
           },
           redirect: "error",

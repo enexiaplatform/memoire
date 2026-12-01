@@ -8,6 +8,8 @@ if (
   !(endpoint.protocol === "http:" && endpoint.hostname === "127.0.0.1")
 )
   throw Error("Invalid receiver origin");
+const edgeKey = process.env.MEMOIRE_RECEIVER_EDGE_KEY;
+if (edgeKey && endpoint.protocol !== "https:") throw Error("Edge access requires HTTPS");
 const token = process.env.MEMOIRE_POLL_TOKEN;
 const workspace = process.env.MEMOIRE_POLL_WORKSPACE;
 if (!token || !workspace) throw Error("Missing polling identity");
@@ -18,6 +20,7 @@ for (let page = 0; page < 10; page++) {
     signal: AbortSignal.timeout(60000),
     headers: {
       authorization: "Bearer " + token,
+      ...(edgeKey && { "x-vercel-protection-bypass": edgeKey }),
       "x-memoire-data-workspace": workspace,
       "content-type": "application/json",
     },
