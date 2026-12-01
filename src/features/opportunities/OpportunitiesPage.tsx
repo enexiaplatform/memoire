@@ -142,7 +142,7 @@ import {
 } from '../../utils/procurementPath';
 import { explainPipelineRisk } from '../../utils/revenueView';
 import { stageForStatus, statusForStage } from '../../utils/opportunityOutcome';
-import { accountKey, normalizeEntityName, sameAccount } from '../../utils/accountIdentity';
+import { accountKey, matchesOpportunityReference, normalizeEntityName, sameAccount } from '../../utils/accountIdentity';
 import { checkAccountName, type AccountNameCheck } from '../../utils/accountDuplicates';
 import { analyzeStakeholderCoverage, getStakeholdersForOpportunity } from '../../utils/stakeholderGraph';
 import { normalizeMeddicRole } from '../../utils/meddicStakeholderMap';
@@ -3281,11 +3281,11 @@ function OpportunityPanel({
           Five questions in the order a seller asks them, and the reason the
           drawer no longer opens on a form of twenty fields: a deal is something
           you read before it is something you edit. */}
-      {mode === 'edit' && currentOpportunity && qualifiedForm && (
+      {mode === 'edit' && currentOpportunity && editingOpportunity && qualifiedForm && (
         <DealFirstThingHead
           snapshot={buildCommercialJourneySnapshot({
             ...moneyRecords,
-            opportunity: currentOpportunity,
+            opportunity: editingOpportunity,
             quotes,
             activities: linkedActivities,
             objections,
@@ -3744,7 +3744,7 @@ function DealFirstThingHead({
       {integrityNote && (
         <p className="mt-1.5 text-xs font-semibold leading-5 text-red-700">{integrityNote}</p>
       )}
-      <p className="mt-3 text-xs font-bold uppercase tracking-wide text-brand-blue">Do this first</p>
+      <p className="mt-3 text-xs font-bold uppercase tracking-wide text-brand-blue">Recorded next action</p>
       <p className="mt-1 text-sm font-bold leading-6 text-ink">
         {snapshot.nextCommitment ? commitment : 'No next action set — decide the first move and add it below.'}
       </p>
@@ -3752,6 +3752,12 @@ function DealFirstThingHead({
         <div className="rounded-lg bg-white/70 px-3 py-2">
           <p className="text-[10px] font-bold uppercase tracking-wide text-gray-400">Money</p>
           <p className="mt-0.5 text-xs font-semibold text-gray-700">{snapshot.moneyStatus || 'Not captured'}</p>
+          {snapshot.moneyReview && <>
+            {snapshot.moneyReview.suggestion && <p className="mt-1 text-xs text-gray-600">Suggested: {snapshot.moneyReview.suggestion}</p>}
+            <Link to={snapshot.moneyReview.href} className="inline-flex min-h-11 items-center text-xs font-semibold text-brand-blue underline">
+              {snapshot.moneyReview.label}
+            </Link>
+          </>}
         </div>
         <div className="rounded-lg bg-white/70 px-3 py-2">
           <p className="text-[10px] font-bold uppercase tracking-wide text-gray-400">Risk</p>
@@ -5869,16 +5875,7 @@ function buildOpportunityCommercialSummary(
 }
 
 function getQuotesForOpportunity(quotes: QuoteRecord[], opportunity: CrmLiteOpportunity) {
-  const opportunityName = normalizeText(opportunity.opportunityName);
-  const accountName = normalizeText(opportunity.accountName);
-  return quotes.filter((quote) => (
-    quote.opportunityId === opportunity.id ||
-    (
-      accountName &&
-      normalizeText(quote.accountName) === accountName &&
-      normalizeText(quote.opportunityName) === opportunityName
-    )
-  ));
+  return quotes.filter(quote => matchesOpportunityReference(opportunity, quote));
 }
 
 function buildQuoteLink(opportunity: CrmLiteOpportunity, create = false) {
