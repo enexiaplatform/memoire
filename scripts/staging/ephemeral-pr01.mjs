@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
-import { createHmac, randomBytes } from 'node:crypto';
+import { createHmac, randomBytes, randomUUID } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { createServer } from 'node:http';
 import { existsSync, readFileSync, readdirSync, statSync, mkdirSync, writeFileSync } from 'node:fs';
 import { extname, resolve, sep } from 'node:path';
 import { verifyPr01 } from './verify-pr01.mjs';
+import { chromium } from 'playwright';
 
 const label = 'EPHEMERAL INTEGRATION';
 const artifact = 'ephemeral-evidence/pr01.json';
@@ -43,6 +44,71 @@ const c = {
     assert.match(claims.session_id, /^[a-f0-9-]{36}$/);
   },
 };
+
+async function verifyScopedPayment(fixture) {
+  const [book, sibling] = fixture.books;
+  const dealId = randomUUID();
+  const title = 'Synthetic scanner payment';
+  const inserted = await book.scoped.from('opportunities').insert({
+    id: dealId, user_id: book.owner, title, opportunity_name: title,
+    account_name: 'Fictional Redwood University', status: 'Won', stage: 'Won',
+    estimated_value: 1000, currency: 'USD',
+  });
+  assert.equal(inserted.error?.message, undefined);
+  let browser;
+  try {
+    browser = await chromium.launch();
+    const context = await browser.newContext({ viewport: { width: 390, height: 844 }, timezoneId: 'UTC', serviceWorkers: 'block' });
+    await context.route('**/*', route => new URL(route.request().url()).origin === origin ? route.continue() : route.abort());
+    await context.addInitScript(({ session, workspace }) => {
+      if (sessionStorage.getItem('ephemeral-payment-init')) return;
+      localStorage.setItem('memoire.supabase.auth', JSON.stringify(session));
+      sessionStorage.setItem('memoire.active-data-workspace.v1:' + session.user.id, workspace);
+      sessionStorage.setItem('ephemeral-payment-init', 'true');
+    }, { session: fixture.owner.session, workspace: book.id });
+    const page = await context.newPage();
+    page.setDefaultTimeout(20_000);
+    await page.goto(origin + '/app/revenue?view=collections&orderId=' + dealId);
+    const row = page.locator('li').filter({ has: page.getByRole('button', { name: new RegExp(title) }) });
+    const record = async amount => {
+      await row.getByLabel('Amount (USD)', { exact: true }).fill(String(amount));
+      await row.getByLabel('Payment reference (optional)', { exact: true }).fill('SYNTHETIC-TRANSFER-001');
+      await row.getByRole('button', { name: 'Record', exact: true }).press('Enter');
+    };
+    await record(400);
+    await row.getByText(/Ref\. SYNTHETIC-TRANSFER-001/).waitFor();
+    await record(400);
+    await row.getByText(/already recorded for this order/).waitFor();
+    await record(450);
+    await row.getByRole('alert').filter({ hasText: /Conflicting payment receipt identity/ }).waitFor();
+    const stored = scope => scope.scoped.from('order_receivables').select('payload').eq('id', 'or-' + dealId).maybeSingle();
+    let found;
+    for (let attempt = 0; attempt < 40; attempt++) {
+      const result = await stored(book);
+      assert.equal(result.error?.message, undefined);
+      if (result.data?.payload?.receipts?.length) { found = result.data.payload; break; }
+      await new Promise(resolve => setTimeout(resolve, 500));
+    }
+    assert.equal(found?.opportunityId, dealId);
+    assert.deepEqual(found.receipts.map(receipt => receipt.amount), [400]);
+    const denied = await stored(sibling);
+    assert.equal(denied.error?.message, undefined);
+    assert.equal(denied.data, null);
+    await page.goto(origin + '/app/revenue?view=collections&orderId=' + dealId);
+    await row.getByText(/Ref\. SYNTHETIC-TRANSFER-001/).waitFor();
+    results.checks.scoped_payment_reference = 'PASS';
+  } finally {
+    await browser?.close();
+    // The opportunity history trigger needs the effective workspace owner.
+    // Remove only this fixture before GoTrue cascades workspace-user deletion.
+    const receipts = await book.scoped.from('order_receivables').delete().eq('id', 'or-' + dealId);
+    assert.equal(receipts.error?.message, undefined);
+    const removed = await book.scoped.from('opportunities').delete().eq('id', dealId).select('id').single();
+    assert.equal(removed.error?.message, undefined);
+    assert.equal(removed.data.id, dealId);
+    results.checks.scoped_payment_cleanup = 'PASS';
+  }
+}
 
 function docker(args, options = {}) {
   return execFileSync('docker', ['--host', 'unix:///var/run/docker.sock', ...args], options);
@@ -151,8 +217,9 @@ try {
   });
   await healthy(authOrigin + '/health');
   const migrations = readdirSync('supabase/migrations').filter(file => file.endsWith('.sql')).sort((a, b) => a.localeCompare(b));
-  assert.ok(migrations.includes(targetMigration));
-  for (const file of migrations.filter(file => file !== targetMigration)) sql(readFileSync('supabase/migrations/' + file, 'utf8'));
+  const targetIndex = migrations.indexOf(targetMigration);
+  assert.ok(targetIndex >= 0);
+  for (const file of migrations.slice(0, targetIndex)) sql(readFileSync('supabase/migrations/' + file, 'utf8'));
   service('memoire-ephemeral-rest', 'postgrest/postgrest:v13.0.7', {
     PGRST_DB_URI: 'postgres://authenticator:' + databasePassword + '@127.0.0.1:55432/postgres',
     PGRST_DB_ANON_ROLE: 'anon', PGRST_DB_SCHEMAS: 'public', PGRST_SERVER_PORT: '3301',
@@ -174,18 +241,32 @@ try {
     onPass: key => { results.checks[key] = 'PASS'; },
     attestTarget: async () => ({ commit: sha, planCompletionEnabled: process.env.PLAN_COMPLETION_ENABLED === 'true' }),
     setFlag: enabled => { process.env.PLAN_COMPLETION_ENABLED = String(enabled); },
+    afterRevocation: async (fixture) => {
+      const revoked = await fetch(origin + '/auth/v1/user', {
+        headers: { apikey: c.anon, Authorization: 'Bearer ' + fixture.outsider.session.access_token },
+      });
+      assert.ok(revoked.status === 401 || revoked.status === 403, 'The supplier context Auth lookup must reject a revoked session.');
+      results.checks.supplier_context_auth_revocation = 'PASS';
+      const denied = await fetch(restOrigin + '/rpc/memoire_review_plan_status', {
+        headers: { Authorization: 'Bearer ' + fixture.outsider.session.access_token },
+      });
+      assert.equal(denied.status, 403);
+      results.checks.review_status_revocation = 'PASS';
+    },
     prepare: async (fixture, seedCase) => {
       const [book] = fixture.books;
       const { plan, activity } = await seedCase(book, 'Synthetic pre-migration fixture');
       assert.match(plan.id, /^stage-[a-f0-9-]{36}$/);
       assert.match(activity, /^[a-f0-9-]{36}$/);
+      sql(`UPDATE public.plan_items SET payload=payload || '{"reviewProposal":{"proposalId":"ephemeral-fixture"}}'
+        WHERE id='${plan.id}';`);
       const snapshot = () => sql(`select jsonb_build_array(
         (select row_to_json(p) from public.plan_items p where id='${plan.id}'),
         (select row_to_json(a) from public.sales_activities a where id='${activity}'));
       `);
       const before = snapshot();
       assert.ok(JSON.parse(before).every(Boolean));
-      sql(readFileSync('supabase/migrations/' + targetMigration, 'utf8'));
+      for (const file of migrations.slice(targetIndex)) sql(readFileSync('supabase/migrations/' + file, 'utf8'));
       assert.equal(snapshot(), before);
       // Force PostgREST to observe the new RPC before issuing app requests.
       sql("NOTIFY pgrst, 'reload schema';");
@@ -204,6 +285,31 @@ try {
       }
       results.migration = 'PASS: pre-existing synthetic Plan and Activity rows unchanged';
       results.checks.additive_migration = 'PASS';
+      const tracked = await book.scoped.rpc('memoire_review_plan_status', {}, { get: true });
+      assert.equal(tracked.error, null);
+      assert.deepEqual(tracked.data.map(row => [row.item_id, row.completion_status, row.activity_id]), [[plan.id, 'planned', null]]);
+      const sibling = await fixture.books[1].scoped.rpc('memoire_review_plan_status', {}, { get: true });
+      assert.equal(sibling.error, null);
+      assert.deepEqual(sibling.data, []);
+      const personal = await fixture.outsider.account.rpc('memoire_review_plan_status', {}, { get: true });
+      assert.equal(personal.error, null);
+      assert.deepEqual(personal.data, []);
+      results.checks.review_status_scope = 'PASS';
+      const promiseId = 'synthetic-supplier-context-' + randomUUID();
+      const inserted = await book.scoped.from('supplier_commitments').insert({ user_id: book.owner, id: promiseId,
+        payload: { id: promiseId, brand: 'Fictional Supplier', label: 'Provide compatibility', party: 'supplier' } });
+      assert.equal(inserted.error, null);
+      const promises = scoped => scoped.from('supplier_commitments').select('payload').eq('id', promiseId).maybeSingle();
+      assert.equal((await promises(book.scoped)).data?.payload?.label, 'Provide compatibility');
+      for (const client of [fixture.books[1].scoped, fixture.outsider.account]) {
+        const rejected = await promises(client);
+        assert.equal(rejected.error, null);
+        assert.equal(rejected.data, null);
+      }
+      const removed = await book.scoped.from('supplier_commitments').delete().eq('id', promiseId);
+      assert.equal(removed.error, null);
+      results.checks.supplier_context_scope = 'PASS';
+      await verifyScopedPayment(fixture);
       console.log(label, results.migration);
     },
   });

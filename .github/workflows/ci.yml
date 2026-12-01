@@ -8,7 +8,7 @@ name: CI
 
 on:
   push:
-    branches: [main, master]
+    branches: [main, master, codex/memoire-development]
   pull_request:
   workflow_dispatch:
 
@@ -19,7 +19,11 @@ concurrency:
 jobs:
   commercial-receipt-postgrest:
     name: Commercial receipts on PostgreSQL and PostgREST
-    if: github.event_name == 'pull_request' && github.head_ref == 'codex/agent-action-contract' && github.event.repository.visibility == 'public'
+    if: >-
+      github.event.repository.visibility == 'public' &&
+      ((github.event_name == 'pull_request' && github.head_ref == 'codex/agent-action-contract' &&
+        github.event.pull_request.head.repo.full_name == github.repository) ||
+       (github.event_name != 'pull_request' && github.ref == 'refs/heads/codex/memoire-development'))
     runs-on: ubuntu-24.04
     timeout-minutes: 8
     permissions:
@@ -39,7 +43,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.pull_request.head.sha }}
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
@@ -119,6 +123,31 @@ jobs:
         run: |
           google-chrome --version
           node scripts/verify-plan-completion-browser.mjs --system-chrome
+      - name: Rehearse the commercial journey and first session in Chrome
+        if: github.event_name == 'push' && github.ref == 'refs/heads/codex/memoire-development'
+        run: |
+          env -i PATH="$PATH" HOME="$HOME" CI=true npm run build
+          env -i PATH="$PATH" HOME="$HOME" CI=true npm run preview -- --host 127.0.0.1 --port 4924 --strictPort > "$RUNNER_TEMP/memoire-journey-vite.log" 2>&1 &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true' EXIT
+          for attempt in {1..30}; do
+            if curl --silent --fail http://127.0.0.1:4924/ > /dev/null; then break; fi
+            sleep 1
+          done
+          curl --silent --fail http://127.0.0.1:4924/ > /dev/null
+          MEMOIRE_JOURNEY_EVIDENCE="$RUNNER_TEMP/memoire-journey" node scripts/verify-commercial-closed-loop-browser.mjs --system-chrome
+          MEMOIRE_JOURNEY_EVIDENCE="$RUNNER_TEMP/memoire-activation" node scripts/verify-commercial-closed-loop-browser.mjs --system-chrome --activation-only
+          MEMOIRE_FOUNDER_EVIDENCE="$RUNNER_TEMP/memoire-founder-day.json" node scripts/verify-founder-commercial-day.mjs --system-chrome
+      - uses: actions/upload-artifact@v4
+        if: always() && github.event_name == 'push' && github.ref == 'refs/heads/codex/memoire-development'
+        with:
+          name: commercial-journey-chrome
+          path: |
+            ${{ runner.temp }}/memoire-journey*.json
+            ${{ runner.temp }}/memoire-activation.json
+            ${{ runner.temp }}/memoire-founder-day.json
+            ${{ runner.temp }}/memoire-journey-vite.log
+          retention-days: 7
 
   plan-completion-ephemeral:
     name: PR-01 ephemeral Auth and browser integration
@@ -126,6 +155,7 @@ jobs:
       github.event.repository.visibility == 'public' &&
       ((github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository &&
         (github.head_ref == 'codex/enexia-staging-foundation' || startsWith(github.head_ref, 'codex/pr01-staging-'))) ||
+       (github.event_name != 'pull_request' && github.ref == 'refs/heads/codex/memoire-development') ||
        (github.event_name == 'workflow_dispatch' && github.ref_type == 'branch' &&
         (github.ref_name == 'codex/enexia-staging-foundation' || startsWith(github.ref_name, 'codex/pr01-staging-'))))
     runs-on: ubuntu-24.04
@@ -153,7 +183,7 @@ jobs:
         with:
           node-version: 22
       - run: npm ci
-      - run: npx playwright install --with-deps chromium
+      - run: npx playwright install chromium
       - name: Run disposable integration without repository secrets
         run: |
           env -i PATH="$PATH" HOME="$HOME" CI=true GITHUB_SHA="$CANDIDATE_SHA" \

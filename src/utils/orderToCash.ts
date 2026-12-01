@@ -4,6 +4,7 @@ import { compareSafeBusinessDate, isValidBusinessDate, timestampToLocalDateKey, 
 import { browserMoneyContext, type MoneyContext } from './moneyContext.ts';
 import { parsePaymentTerm } from './paymentTerms.ts';
 import { buildOneReceivable, uniquePaymentReceipts, type OrderReceivableRecord } from './receivables.ts';
+import { matchesOpportunityReference } from './accountIdentity.ts';
 
 /**
  * The order book: every opportunity the customer has committed to order, walked
@@ -285,8 +286,9 @@ export function buildOrderBook(input: {
     .map((opportunity) => {
       const quotes = linkedQuotes(opportunity, input.quotes, input.linkage === 'explicit-id');
       // A proposed revision cannot change the accepted contract or prove its fulfilment.
-      const freshestQuote = quotes.find(quote => quote.status === 'Accepted') || quotes[0];
-      const contractQuotes = freshestQuote?.status === 'Accepted' ? [freshestQuote] : quotes;
+      const eligibleQuotes = quotes.filter(quote => quote.status !== 'Draft' && quote.status !== 'Expired');
+      const freshestQuote = eligibleQuotes.find(quote => quote.status === 'Accepted') || eligibleQuotes[0];
+      const contractQuotes = freshestQuote?.status === 'Accepted' ? [freshestQuote] : eligibleQuotes;
       const manual = manualByOrder.get(opportunity.id);
       // An order on net terms has no deposit, so it cannot be waiting for one.
       // The deposit is otherwise a fixed step in the road to cash, so every
@@ -475,14 +477,10 @@ function sanitize(value: string | undefined | null): string {
  * first, so the newest quote speaks for the order's terms.
  */
 function linkedQuotes(opportunity: CrmLiteOpportunity, quotes: QuoteRecord[], explicitOnly = false): QuoteRecord[] {
-  const name = normalize(opportunity.opportunityName);
-  const account = normalize(opportunity.accountName);
   return quotes
     .filter((quote) => quote.__deleted !== true)
-    .filter((quote) => quote.status !== 'Rejected')
-    .filter((quote) =>
-      quote.opportunityId === opportunity.id
-      || (!explicitOnly && account && name && normalize(quote.accountName) === account && normalize(quote.opportunityName || '') === name))
+    .filter(quote => quote.status !== 'Rejected')
+    .filter(quote => explicitOnly ? quote.opportunityId === opportunity.id : matchesOpportunityReference(opportunity, quote))
     .sort((a, b) => (b.quoteDate || b.createdAt || '').localeCompare(a.quoteDate || a.createdAt || '')
       || (b.updatedAt || b.createdAt || '').localeCompare(a.updatedAt || a.createdAt || '') || a.id.localeCompare(b.id));
 }
@@ -578,8 +576,4 @@ export function createOrderMilestoneRecord(input: {
     source: input.existing?.source ?? input.source,
     isSample: input.existing?.isSample ?? input.isSample,
   };
-}
-
-function normalize(value: string) {
-  return (value || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().trim();
 }

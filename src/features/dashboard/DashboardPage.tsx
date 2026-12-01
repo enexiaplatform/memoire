@@ -512,7 +512,12 @@ export function TodayPage({ variant = 'today' }: { variant?: 'today' | 'referenc
   ), [variant, data]);
   // The Commercial Kernel view of the same workspace: threads derived from the
   // records already loaded, and the deterministic recommendations about them.
-  const { threads: commercialThreads, rankedRecommendations: kernelRecommendations, attentionError, attentionScope, workspace: kernelWorkspace } = useCommercialThreads();
+  const { threads: commercialThreads, rankedRecommendations: kernelRecommendations, attentionError, attentionLoading,
+    attentionUnavailable, attentionRetrying, retryAttention, attentionScope, attentionSources, workspaceName, workspace: kernelWorkspace,
+    planItems: kernelPlanItems } = useCommercialThreads();
+  const verifiedFollowUp = !attentionLoading && !attentionError && !attentionUnavailable
+    ? kernelRecommendations.find(item => item.verifiedPrerequisiteId && !kernelPlanItems.some(row => row.reviewProposal?.proposalId === item.id))
+    : undefined;
 
   // The quietest threads are the point of a control tower - a thread that has
   // been moving does not need watching.
@@ -785,7 +790,9 @@ export function TodayPage({ variant = 'today' }: { variant?: 'today' | 'referenc
         {/* The watch-list read three other ways. Each is derived from the same
             records as the alarms on Today, with the rule and the threshold
             behind them shown - which is reference, not a first action. */}
-        <CommercialRiskPanel key={attentionScope} recommendations={kernelRecommendations} attention loadError={attentionError} title="Commercial attention" />
+        <CommercialRiskPanel key={attentionScope} recommendations={kernelRecommendations} attention loadError={attentionError}
+          loading={attentionLoading} unavailable={attentionUnavailable} retrying={attentionRetrying} onRetryEvidence={retryAttention}
+          workspaceName={workspaceName} reviewSources={attentionSources} title="Commercial attention" />
         {commercialThreads.length > 0 && (
           <section aria-label="Commercial threads">
             <div className="mb-2 flex items-baseline justify-between">
@@ -1052,7 +1059,7 @@ export function TodayPage({ variant = 'today' }: { variant?: 'today' | 'referenc
                   in, not a second list of things to do. */}
               <div className="grid grid-cols-1 gap-[18px] xl:grid-cols-[minmax(0,1.62fr)_minmax(0,1fr)] xl:items-start">
                 <div className="flex min-w-0 flex-col gap-[18px]">
-                  <TodayTopThreeActions actions={todayCenter.topActions} dealCount={pipelinePicture.dealCount} />
+                  <TodayTopThreeActions actions={todayCenter.topActions} dealCount={pipelinePicture.dealCount} verifiedFollowUp={verifiedFollowUp} />
                   {/* Lead exceptions compete for the three moves on rank, and on a
                       busy book overdue money rightly wins. They are not allowed to
                       vanish for that: whatever did not make the three is named
@@ -1480,7 +1487,11 @@ function TodayLeadExceptions({ signals, shownActionIds }: { signals: LeadSignal[
   );
 }
 
-function TodayTopThreeActions({ actions, dealCount }: { actions: TodayCommandAction[]; dealCount: number }) {
+function TodayTopThreeActions({ actions, dealCount, verifiedFollowUp }: {
+  actions: TodayCommandAction[];
+  dealCount: number;
+  verifiedFollowUp?: { accountName: string; question?: string; reasonText: string; href: string };
+}) {
   return (
     <Panel aria-label="Your moves" className="min-w-0 animate-rise px-5 py-5 sm:px-6 sm:py-[22px]" style={delay(220)}>
       <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
@@ -1574,6 +1585,15 @@ function TodayTopThreeActions({ actions, dealCount }: { actions: TodayCommandAct
           })}
         </ol>
       )}
+      {verifiedFollowUp && <section aria-label="Verified evidence follow-up" className="mt-4 space-y-1 border-t border-line-soft pt-3 text-sm">
+        <h3 className="font-semibold text-ink">Follow-up after verified evidence</h3>
+        <p className="break-words">{verifiedFollowUp.question}</p>
+        <p className="break-words text-muted">{verifiedFollowUp.reasonText}</p>
+        <Link to={verifiedFollowUp.href} data-quick-look-exempt="true"
+          className="inline-flex min-h-11 items-center font-semibold text-brand-blue underline">
+          Review evidence<span className="sr-only"> for {verifiedFollowUp.accountName}</span>
+        </Link>
+      </section>}
     </Panel>
   );
 }
