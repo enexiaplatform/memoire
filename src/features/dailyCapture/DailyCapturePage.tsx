@@ -1020,6 +1020,7 @@ export function DailyCapturePage() {
   const openReviewForCapture = useCallback((record: SalesActivityRecord,original?:ClassifiedSalesActivity) => {
     const parsedSet = parseCapture({
       rawCapture: record.rawNote,
+      confirmedActivityAccount: record.accountName,
       captureDate: record.activityDate,
       // The scope the operator confirmed above the Save button. Every accepted
       // fact inherits it, so nobody is asked which deal this is seven times.

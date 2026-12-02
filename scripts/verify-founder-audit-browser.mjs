@@ -15,7 +15,11 @@ async function scenario(partial, width, exercise) {
   });
   try {
     await context.route('**/*', route => new URL(route.request().url()).origin === base.origin ? route.continue() : route.abort());
-    await context.addInitScript(seedFounderCommercialDay, { origin: base.origin, partial });
+    if (partial === 'empty') {
+      await context.addInitScript(() => localStorage.setItem('memoire_demo_workspace', 'interactive-demo'));
+    } else {
+      await context.addInitScript(seedFounderCommercialDay, { origin: base.origin, partial });
+    }
     const page = await context.newPage();
     const errors = [];
     page.on('pageerror', error => errors.push(error.message));
@@ -128,6 +132,33 @@ try {
     assert.equal(await openDraft(page).count(), 0);
     assert.equal((await plans(page)).some(row => row.reviewProposal), false);
     console.log('Partial scenario has no verified-evidence draft');
+  });
+  await scenario('empty', 1440, async page => {
+    const account = 'Fictional Northbridge Lab';
+    const nextDay = new Date();
+    nextDay.setUTCDate(nextDay.getUTCDate() + 1);
+    const due = new Intl.DateTimeFormat('en-US', { month: 'long', day: 'numeric', timeZone: 'UTC' }).format(nextDay);
+    const note = `Fictional Northbridge Lab requested a slide scanner quote. I agreed to send the revised quotation on ${due}.`;
+    const promise = 'Send the revised quotation';
+    await page.getByRole('button', { name: 'fill in quick details', exact: true }).click();
+    await page.getByPlaceholder("Your customer's company").fill(account);
+    await page.locator('label').filter({ hasText: /^What happened\?/ }).locator('textarea').fill(note);
+    await page.getByRole('button', { name: 'Save Quick Capture', exact: true }).click();
+    await page.getByText(/You owe: Send the revised quotation/).waitFor();
+    assert.equal(await page.evaluate(() => localStorage.getItem('memoire.commercialCommitments.v1')), null);
+    await page.getByRole('button', { name: 'Save 1 item', exact: true }).click();
+    await page.getByText('Saved 1 item to your records.', { exact: true }).waitFor();
+    const [saved] = await page.evaluate(() => JSON.parse(localStorage.getItem('memoire.commercialCommitments.v1')));
+    assert.equal(saved.accountName, account);
+    assert.equal(saved.opportunityId, null);
+    assert.equal(saved.commitmentText, promise);
+    assert.equal(saved.status, 'open');
+    assert.equal(saved.currentDueDate, nextDay.toISOString().slice(0, 10));
+    await page.getByRole('navigation', { name: 'Primary', exact: true }).getByRole('link', { name: 'Plan', exact: true }).click();
+    await page.waitForURL('**/app/timeline');
+    await page.getByRole('heading', { name: 'Commitments', exact: true }).waitFor();
+    await page.getByText(/Send the revised quotation.*Fictional Northbridge Lab/).first().waitFor();
+    console.log('Empty scenario preserved the first promise with no account or deal creation');
   });
 } finally {
   await browser.close();
