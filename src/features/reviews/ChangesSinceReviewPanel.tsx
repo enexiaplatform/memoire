@@ -47,7 +47,7 @@ function useReviewChangeRecords() {
       // and a lead worked over a quarter would otherwise lose its start.
       loadRecentEvents(dataUserId, sampleDataActive, { windowDays: 365, limit: 2000 }),
       loadOrderReceivablesForWorkspace(dataUserId, sampleDataActive),
-      loadWeeklyCommitmentsForWorkspace(dataUserId, sampleDataActive).catch(() => [] as WeeklyCommitmentSnapshot[]),
+      loadWeeklyCommitmentsForWorkspace(dataUserId, sampleDataActive),
     ])
       .then(([workspace, events, receivables, weeklyReviews]) => {
         if (!cancelled) setLoaded({ workspace, events, receivables, weeklyReviews });
@@ -93,9 +93,11 @@ export function ChangesSinceReviewPanel() {
     <Panel aria-labelledby="changes-since-review" className="px-5 py-5 sm:px-6">
       <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
         <h2 id="changes-since-review" className="font-display text-[19px] font-bold tracking-[-0.015em] text-ink">
-          Changes since last review
+          {changes?.basis === 'last-7-days' ? 'Changes in the last 7 days' : changes ? 'Changes since last review' : 'Recent changes'}
         </h2>
-        {changes && <span className="text-xs font-semibold text-muted">{changes.sinceLabel}</span>}
+        {changes && <span className="text-xs font-semibold text-muted">
+          {changes.basis === 'last-7-days' ? 'No confirmed review yet' : changes.sinceLabel}
+        </span>}
       </div>
       <p className="mt-0.5 text-xs text-muted">
         Only what the records prove moved. A change nobody recorded is left out, not estimated.

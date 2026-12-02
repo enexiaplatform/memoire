@@ -4,7 +4,7 @@ import {ExternalPromisesPanel} from './ExternalPromisesPanel';
 import {FederatedThreadsPanel} from './FederatedThreadsPanel';
 import {CrossCompanyStatePanel} from './CrossCompanyStatePanel';
 import { selectQualifiedPipeline, disqualifiedLeadIds, isDisqualifiedLeadOutcome } from '../../utils/leadIdentity';
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Link, useLocation, useSearchParams } from 'react-router-dom';
 import { normalizeEntityName } from '../../utils/accountIdentity.ts';
 import { Copy, Loader2 } from 'lucide-react';
@@ -109,9 +109,11 @@ const reviewTabs: { value: ReviewTab; label: string }[] = [
 export function SalesReviewsPage() {
   const [searchParams, setSearchParams] = useSearchParams();
   const location = useLocation();
+  const nextActions = useRef<HTMLDetailsElement>(null);
   const rawTab = searchParams.get('view');
   // ?view=defense was the retired Pipeline Defense tab; it opens the review.
   const tab: ReviewTab = rawTab === 'analytics' ? rawTab : 'review';
+  const openSupplierIntake = tab === 'review' && searchParams.get('intake') === 'supplier';
   const { user: reviewUser, session: reviewSession } = useAuthContext();
   const reviewSample = hasLocalSampleData();
   const reviewScope = useMemo(() => ({userId:reviewSample?null:reviewUser?.id||null,sampleDataActive:reviewSample}),[reviewSample,reviewUser?.id]);
@@ -133,7 +135,7 @@ export function SalesReviewsPage() {
   const selectTab = (next: ReviewTab) => {
     const params = new URLSearchParams(searchParams);
     if (next === 'review') params.delete('view');
-    else params.set('view', next);
+    else { params.set('view', next); params.delete('intake'); }
     setSearchParams(params, { replace: true });
   };
 
@@ -172,7 +174,18 @@ export function SalesReviewsPage() {
               argument rather than five independent panels, so a reader met a
               scoreboard, then a ledger, then a recap, then a brand chart, and
               had to assemble the story themselves. */}
-          <ReviewNarrativeLabel label="What happened?" hint="What closed, what moved, and what you promised" />
+          <div className="flex flex-wrap items-center justify-between gap-x-4">
+            <ReviewNarrativeLabel label="What happened?" hint="What closed, what moved, and what you promised" />
+            <button type="button" className="min-h-11 text-sm font-semibold text-brand-blue underline"
+              onClick={() => {
+                const section = nextActions.current;
+                if (!section) return;
+                section.open = true;
+                section.querySelector('summary')?.focus();
+              }}>
+              Jump to next actions
+            </button>
+          </div>
 
           {/* The movement first: what the records prove changed since the week
               was last closed. The scoreboard below is the outcome of a period;
@@ -219,7 +232,7 @@ export function SalesReviewsPage() {
               two panels Review used to open on; they are what to do about the
               period rather than what the period produced, and Today owns the
               daily version of the same list. */}
-          <details open={returnItemId ? true : undefined} className="rounded-panel bg-white shadow-panel">
+          <details ref={nextActions} open={returnItemId || openSupplierIntake ? true : undefined} className="rounded-panel bg-white shadow-panel">
             <summary className="cursor-pointer list-none px-5 py-3">
               <span className="flex flex-wrap items-baseline justify-between gap-2">
                 <span className="text-base font-bold text-ink">What this leaves for next week</span>
@@ -239,7 +252,7 @@ export function SalesReviewsPage() {
                 workspace={teamWorkspace} returnItemId={returnItemId} onRetry={reviewPlan.retry} />}
               <TeamCoordinationPanel key={'team-'+attentionScope} scope={reviewScope} commitments={teamCommitments} opportunities={teamWorkspace?.opportunities||[]}/>
               <SharedWorkspacesPanel key={'shared-'+attentionScope} scope={reviewScope} commitments={teamCommitments}/>
-              <ExternalPromisesPanel key={'external-'+attentionScope} scope={reviewScope} commitments={teamCommitments} workspace={teamWorkspace} workspaceUnavailable={attentionUnavailable}/>
+              <ExternalPromisesPanel key={'external-'+attentionScope} scope={reviewScope} commitments={teamCommitments} workspace={teamWorkspace} workspaceUnavailable={attentionUnavailable} openIntake={openSupplierIntake}/>
               <FederatedThreadsPanel key={'federated-'+attentionScope} scope={reviewScope}/>
               <CrossCompanyStatePanel key={'cross-company-'+attentionScope} scope={reviewScope}/>
               <ThreadsSection title="Threads to look at" description="Quietest first" limit={4} />
