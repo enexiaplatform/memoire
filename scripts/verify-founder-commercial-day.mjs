@@ -37,10 +37,16 @@ try {
     };
     const details = (surface, text) => surface.locator('summary').filter({ hasText: text });
     const account = 'Fictional Redwood University';
-    const started = Date.now();
     try {
-      // This is the only scripted navigation. Every subsequent transition uses the UI.
-      await page.goto(new URL('/app/today', base).href);
+      // Complete first-run setup before counting daily-work interactions.
+      await page.goto(new URL('/app/start', base).href);
+      for (const name of ['Continue', 'Save and continue', 'Start with something real']) {
+        await page.getByRole('button', { name, exact: true }).click();
+      }
+      await page.getByRole('heading', { name: 'Paste the note. Keep the memory.' }).waitFor();
+      await navigate('Today');
+      metrics.navigation = 0;
+      const started = Date.now();
       const cash = page.getByRole('link', { name: /Overdue cash/ });
       const confirmedCash = cash.filter({ hasText: /600\s*USD\s*1 order late/ });
       await confirmedCash.waitFor({ state: 'attached' }).catch(async error => {

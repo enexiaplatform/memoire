@@ -172,7 +172,10 @@ export function parseCapture(input: CaptureParseInput): ReviewableChangeSet {
 
   facts.push(...objectionFacts(sentences, target));
   facts.push(...stakeholderFacts(raw, target, input.context));
-  facts.push(...commitmentFacts(raw, sentences, captureDate, target));
+  const confirmedActivityAccount = input.confirmedActivityAccount?.trim();
+  const commitmentTarget = !target.accountName && confirmedActivityAccount
+    ? { accountName: confirmedActivityAccount, opportunityId: null, opportunityName: '' } : target;
+  facts.push(...commitmentFacts(raw, sentences, captureDate, commitmentTarget));
   facts.push(...valueFacts(sentences, target, input.context));
 
   // Evidence runs before events on purpose. A sentence reporting a result is

@@ -2,10 +2,11 @@ import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'rea
 import type { ReactNode } from 'react';
 import { Link } from 'react-router-dom';
 import { CalendarDays, ChevronLeft, ChevronRight, Loader2, Pencil, Plus, RotateCcw, X } from 'lucide-react';
+import { dataOwnerForLogin } from '../../services/activeWorkspaceScope';
 import { useAuthContext } from '../../auth/authContext';
 import { DataModePill } from '../../components/common/DataModePill';
 import { hasLocalSampleData } from '../../utils/dataMode';
-import { isSupabaseConfigured } from '../../lib/demoMode';
+import { isDemoWorkspaceActive, isSupabaseConfigured } from '../../lib/demoMode';
 import {
   canUseSalesActivityCloudStore,
   saveSalesActivity,
@@ -180,7 +181,7 @@ export function WeeklyPlanPage({
   focusRequest?: { date: string; seq: number; itemId?: string; scope?: string } | null;
   reviewPlanDraft?: ReviewPlanHandoff;
 } = {}) {
-  const { user, loading: authLoading, isAuthenticated } = useAuthContext();
+  const { user, session, loading: authLoading, isAuthenticated } = useAuthContext();
   // The same recommendations Today and Pipeline Defense show. The plan reads
   // them rather than recomputing, so a risk cannot say one thing on one page
   // and something else on another.
@@ -1035,13 +1036,19 @@ export function WeeklyPlanPage({
       {reviewPlanDraft && (
         <ReviewPlanDraftPanel key={JSON.stringify([reviewPlanDraft.scope, reviewPlanDraft.proposalId])}
           origin={reviewPlanDraft} date={focusRequest?.date || today} scope={commercialThreads.attentionScope}
-          ownerId={isAuthenticated ? dataUserId : undefined} workspaceName={commercialThreads.workspaceName}
+          ownerId={authLoading ? undefined : session
+            ? (isAuthenticated && dataOwnerForLogin(session.user.id) === user?.id ? dataUserId : undefined)
+            : isDemoWorkspaceActive() ? null : undefined}
+          sampleWorkspace={sampleDataActive} workspaceName={commercialThreads.workspaceName}
           proposal={commercialThreads.rankedRecommendations.find(item => item.id === reviewPlanDraft.proposalId)}
+          opportunities={commercialThreads.workspace?.opportunities}
           sources={commercialThreads.attentionSources} loading={commercialThreads.attentionLoading}
           unavailable={commercialThreads.attentionUnavailable || Boolean(commercialThreads.attentionError)}
           records={commercialThreads.planItems} retry={commercialThreads.retryAttention}
           onSave={async (ownerId, record) => {
-            const next = await createReviewPlanItem(ownerId, record);
+            const next = ownerId === null
+              ? (!session && isDemoWorkspaceActive() ? savePlanItem(record, { syncCloud: false }) : null)
+              : await createReviewPlanItem(ownerId, record);
             if (!next) return false;
             setRecords(next);
             trackProductEvent('commitment_created');

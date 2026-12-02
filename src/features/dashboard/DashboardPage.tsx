@@ -22,12 +22,13 @@ import {
   ShieldCheck,
   Target,
 } from 'lucide-react';
+import { dataOwnerForLogin } from '../../services/activeWorkspaceScope';
 import { useAuthContext } from '../../auth/authContext';
 import { useEscapeToClose } from '../../hooks/useEscapeToClose';
 import { DemoJourneyCard } from '../../components/demo/DemoJourneyCard';
 import { SkeletonScreen, SkeletonCard } from '../../components/common/Skeleton';
 import { PageContainer, PageHeader } from '../../components/layout/PageFrame';
-import { isFounderWorkspaceEnabled, isSupabaseConfigured } from '../../lib/demoMode';
+import { isDemoWorkspaceActive, isFounderWorkspaceEnabled, isSupabaseConfigured } from '../../lib/demoMode';
 import type { AccountMemoryRecord } from '../../services/accountStore';
 import { opportunityToFormInput, updateOpportunity, type CrmLiteOpportunity } from '../../services/opportunityStore';
 import type { OperatingContextRecord } from '../../services/operatingContextStore';
@@ -95,6 +96,7 @@ import { MicroPill, Panel } from '../../components/ui/daylight';
 import { darkPillClass, delay, ghostPillClass, tintSurface, type DaylightTone } from '../../components/ui/daylightStyles';
 import { CommercialRiskPanel } from '../threads/CommercialRiskPanel';
 import { ThreadQuickLook } from '../threads/ThreadQuickLook';
+import { readReviewPlanOrigin, type ReviewPlanHandoff } from '../../utils/reviewPlanDraft';
 import { useCommercialThreads } from '../threads/useCommercialThreads';
 import { buildBusinessCockpit, nudgeEntityHref } from '../../utils/businessCockpit';
 import { buildMorningBrief } from '../../utils/morningBrief';
@@ -198,7 +200,7 @@ type DashboardCommercialAction = {
  * loading the workspace twice or threading thirty props through a boundary.
  */
 export function TodayPage({ variant = 'today' }: { variant?: 'today' | 'reference' } = {}) {
-  const { user, profile, loading: authLoading, isAuthenticated } = useAuthContext();
+  const { user, session, profile, loading: authLoading, isAuthenticated } = useAuthContext();
   const sampleDataActive = hasLocalSampleData();
   /** Is there actually a cloud copy behind this workspace, or only this browser? */
   const cloudBacked = isAuthenticated && isSupabaseConfigured;
@@ -518,6 +520,12 @@ export function TodayPage({ variant = 'today' }: { variant?: 'today' | 'referenc
   const verifiedFollowUp = !attentionLoading && !attentionError && !attentionUnavailable
     ? kernelRecommendations.find(item => item.verifiedPrerequisiteId && !kernelPlanItems.some(row => row.reviewProposal?.proposalId === item.id))
     : undefined;
+
+  const followUpOrigin = verifiedFollowUp && verifiedFollowUp.opportunityId
+    && !authLoading && ((!sampleDataActive && session && dataOwnerForLogin(session.user.id) === user?.id) || (!session && isDemoWorkspaceActive()))
+    && readReviewPlanOrigin({ proposalId: verifiedFollowUp.id, sourceRecordIds: verifiedFollowUp.sourceRecordIds });
+  const followUpDraft = followUpOrigin && followUpOrigin.sourceRecordIds.every(id => typeof attentionSources?.get(id) === 'string')
+    ? { ...followUpOrigin, scope: attentionScope } : undefined;
 
   // The quietest threads are the point of a control tower - a thread that has
   // been moving does not need watching.
@@ -1059,7 +1067,7 @@ export function TodayPage({ variant = 'today' }: { variant?: 'today' | 'referenc
                   in, not a second list of things to do. */}
               <div className="grid grid-cols-1 gap-[18px] xl:grid-cols-[minmax(0,1.62fr)_minmax(0,1fr)] xl:items-start">
                 <div className="flex min-w-0 flex-col gap-[18px]">
-                  <TodayTopThreeActions actions={todayCenter.topActions} dealCount={pipelinePicture.dealCount} verifiedFollowUp={verifiedFollowUp} />
+                  <TodayTopThreeActions actions={todayCenter.topActions} dealCount={pipelinePicture.dealCount} verifiedFollowUp={verifiedFollowUp} followUpDraft={followUpDraft} />
                   {/* Lead exceptions compete for the three moves on rank, and on a
                       busy book overdue money rightly wins. They are not allowed to
                       vanish for that: whatever did not make the three is named
@@ -1487,9 +1495,10 @@ function TodayLeadExceptions({ signals, shownActionIds }: { signals: LeadSignal[
   );
 }
 
-function TodayTopThreeActions({ actions, dealCount, verifiedFollowUp }: {
+function TodayTopThreeActions({ actions, dealCount, verifiedFollowUp, followUpDraft }: {
   actions: TodayCommandAction[];
   dealCount: number;
+  followUpDraft?: ReviewPlanHandoff;
   verifiedFollowUp?: { accountName: string; question?: string; reasonText: string; href: string };
 }) {
   return (
@@ -1589,10 +1598,17 @@ function TodayTopThreeActions({ actions, dealCount, verifiedFollowUp }: {
         <h3 className="font-semibold text-ink">Follow-up after verified evidence</h3>
         <p className="break-words">{verifiedFollowUp.question}</p>
         <p className="break-words text-muted">{verifiedFollowUp.reasonText}</p>
-        <Link to={verifiedFollowUp.href} data-quick-look-exempt="true"
-          className="inline-flex min-h-11 items-center font-semibold text-brand-blue underline">
-          Review evidence<span className="sr-only"> for {verifiedFollowUp.accountName}</span>
-        </Link>
+        <div className="flex flex-wrap items-center gap-x-4">
+          {followUpDraft && <Link to={`/app/timeline?view=upcoming&date=${todayDateKey()}`}
+            state={{ reviewPlanDraft: followUpDraft }} data-quick-look-exempt="true"
+            className="inline-flex min-h-11 items-center font-semibold text-brand-blue underline">
+            Plan follow-up
+          </Link>}
+          <Link to={verifiedFollowUp.href} data-quick-look-exempt="true"
+            className="inline-flex min-h-11 items-center font-semibold text-brand-blue underline">
+            Review evidence<span className="sr-only"> for {verifiedFollowUp.accountName}</span>
+          </Link>
+        </div>
       </section>}
     </Panel>
   );

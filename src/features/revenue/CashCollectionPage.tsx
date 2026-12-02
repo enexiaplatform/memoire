@@ -404,11 +404,17 @@ function ReceivableRow({
   const [reference, setReference] = useState('');
   const [paymentMessage, setPaymentMessage] = useState('');
   const [paymentError, setPaymentError] = useState('');
+  const [duplicateCheck, setDuplicateCheck] = useState<{ fields: string; ids: string }>();
+  const receiptFields = JSON.stringify([order.opportunityId, order.currency, amount, receivedOn, method, reference]);
+  const duplicateWarning = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (duplicateCheck?.fields === receiptFields) duplicateWarning.current?.focus();
+  }, [duplicateCheck, receiptFields]);
   const recording = useRef(false);
   const { user } = useAuthContext();
   const [deliveredOn, setDeliveredOn] = useState(record?.deliveredOn || '');
 
-  const bank = async () => {
+  const bank = async (confirmedMatch?: string) => {
     if (recording.current) return;
     setPaymentError('');
     setPaymentMessage('');
@@ -422,8 +428,20 @@ function ReceivableRow({
         amount: parsed, currency: order.currency, receivedOn, method,
       });
       assertCurrentScope();
-      const alreadyRecorded = loadOrderReceivables().some(row =>
-        row.opportunityId === order.opportunityId && row.receipts.some(entry => entry.id === receipt.id));
+      const existingReceipts = loadOrderReceivables()
+        .filter(row => row.opportunityId === order.opportunityId)
+        .flatMap(row => row.receipts);
+      if (!reference.trim()) {
+        const matchingIds = existingReceipts.filter(entry => entry.amount === receipt.amount
+          && entry.currency === receipt.currency && entry.receivedOn === receipt.receivedOn
+          && entry.method.trim().toLowerCase() === receipt.method.toLowerCase()).map(entry => entry.id).sort();
+        const check = JSON.stringify(matchingIds);
+        if (matchingIds.length && check !== confirmedMatch) {
+          setDuplicateCheck({ fields: receiptFields, ids: check });
+          return;
+        }
+      }
+      const alreadyRecorded = existingReceipts.some(entry => entry.id === receipt.id);
       const next = recordPaymentReceipt({
         opportunityId: order.opportunityId,
         receipt,
@@ -431,6 +449,7 @@ function ReceivableRow({
         isSample: sampleDataActive,
       });
       onRecordsChanged(next);
+      setDuplicateCheck(undefined);
       setAmount('');
       setMethod('');
       setReference('');
@@ -596,6 +615,13 @@ function ReceivableRow({
             <p id={`receipt-reference-${order.opportunityId}`} className="mt-1 text-xs text-gray-500">
               Use the same bank or receipt reference when entering this payment again.
             </p>
+            {duplicateCheck?.fields === receiptFields && (
+              <div ref={duplicateWarning} tabIndex={-1} className="mt-2 rounded-lg border border-line p-3 text-sm">
+                <p role="alert">Possible duplicate payment. This order already has a payment with the same amount, date and method.</p>
+                <button type="button" className="min-h-11 font-semibold text-brand-blue underline"
+                  onClick={() => void bank(duplicateCheck.ids)}>Record as a separate payment</button>
+              </div>
+            )}
             {paymentMessage && <p role="status" className="mt-2 text-xs text-gray-600">{paymentMessage}</p>}
             {paymentError && <p role="alert" className="mt-2 text-xs font-semibold text-red-700">{paymentError}</p>}
 
