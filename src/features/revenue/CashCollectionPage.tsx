@@ -406,6 +406,10 @@ function ReceivableRow({
   const [paymentError, setPaymentError] = useState('');
   const [duplicateCheck, setDuplicateCheck] = useState<{ fields: string; ids: string }>();
   const receiptFields = JSON.stringify([order.opportunityId, order.currency, amount, receivedOn, method, reference]);
+  const duplicateWarning = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (duplicateCheck?.fields === receiptFields) duplicateWarning.current?.focus();
+  }, [duplicateCheck, receiptFields]);
   const recording = useRef(false);
   const { user } = useAuthContext();
   const [deliveredOn, setDeliveredOn] = useState(record?.deliveredOn || '');
@@ -612,7 +616,7 @@ function ReceivableRow({
               Use the same bank or receipt reference when entering this payment again.
             </p>
             {duplicateCheck?.fields === receiptFields && (
-              <div className="mt-2 rounded-lg border border-line p-3 text-sm">
+              <div ref={duplicateWarning} tabIndex={-1} className="mt-2 rounded-lg border border-line p-3 text-sm">
                 <p role="alert">Possible duplicate payment. This order already has a payment with the same amount, date and method.</p>
                 <button type="button" className="min-h-11 font-semibold text-brand-blue underline"
                   onClick={() => void bank(duplicateCheck.ids)}>Record as a separate payment</button>

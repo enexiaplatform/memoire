@@ -98,7 +98,9 @@ try {
     await page.getByLabel('Received on', { exact: true }).fill(previous[0].receivedOn);
     await page.getByLabel('How', { exact: true }).fill(' transfer ');
     await page.getByRole('button', { name: 'Record', exact: true }).click();
-    await page.getByRole('alert').filter({ hasText: 'Possible duplicate payment' }).waitFor();
+    const warning = page.getByRole('alert').filter({ hasText: 'Possible duplicate payment' });
+    await warning.waitFor();
+    assert.equal(await warning.evaluate(node => node.parentElement === document.activeElement), true);
     assert.deepEqual(await receipts(page), previous);
     await page.getByRole('button', { name: 'Record as a separate payment' }).click();
     await page.waitForFunction(() => JSON.parse(localStorage.getItem('memoire.orderReceivables.v1'))[0].receipts.length === 2);
