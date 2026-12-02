@@ -52,11 +52,15 @@ try {
     await page.getByRole('heading', { name: 'Paste the note. Keep the memory.' }).waitFor();
     await page.goForward();
     await disclosure.waitFor();
+    await page.goto(new URL('/app/reviews', base).href);
     await page.getByRole('heading', { name: 'Changes in the last 7 days', exact: true }).waitFor();
+    await page.getByText('No confirmed review available', { exact: true }).waitFor();
+    const forwardLook = page.locator('summary').filter({ hasText: 'What this leaves for next week' });
+    assert.equal(await forwardLook.evaluate(node => node.parentElement.open), false);
     const jump = page.getByRole('button', { name: 'Jump to next actions' });
     await jump.focus();
     await page.keyboard.press('Enter');
-    assert.equal(await page.locator('summary:focus').textContent().then(text => text.includes('What this leaves for next week')), true);
+    assert.equal(await forwardLook.evaluate(node => node.parentElement.open && node === document.activeElement), true);
 
     await today(page).click();
     const before = await plans(page);

@@ -96,7 +96,7 @@ export function ChangesSinceReviewPanel() {
           {changes?.basis === 'last-7-days' ? 'Changes in the last 7 days' : changes ? 'Changes since last review' : 'Recent changes'}
         </h2>
         {changes && <span className="text-xs font-semibold text-muted">
-          {changes.basis === 'last-7-days' ? 'No confirmed review yet' : changes.sinceLabel}
+          {changes.basis === 'last-7-days' ? 'No confirmed review available' : changes.sinceLabel}
         </span>}
       </div>
       <p className="mt-0.5 text-xs text-muted">
