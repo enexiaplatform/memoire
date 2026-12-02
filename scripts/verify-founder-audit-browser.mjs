@@ -76,6 +76,20 @@ try {
     await today(page).click();
     await openDraft(page).click();
     await input.waitFor();
+    // Simulate a previously opened draft being restored under a different scope.
+    await page.evaluate(() => {
+      const state = history.state;
+      history.replaceState({
+        ...state, usr: { reviewPlanDraft: { ...state.usr.reviewPlanDraft, scope: 'previous-workspace' } },
+      }, '');
+    });
+    await page.reload();
+    await draft.getByRole('alert').filter({ hasText: 'This draft belongs to another workspace' }).waitFor();
+    assert.equal(await input.count(), 0);
+    assert.deepEqual(await plans(page), before);
+    await today(page).click();
+    await openDraft(page).click();
+    await input.waitFor();
     await draft.getByRole('button', { name: 'Save to Plan', exact: true }).click();
     await page.waitForFunction(() => JSON.parse(localStorage.getItem('memoire.planItems.v1')).some(row => row.reviewProposal));
     const after = await plans(page);
@@ -118,4 +132,3 @@ try {
 } finally {
   await browser.close();
 }
-
