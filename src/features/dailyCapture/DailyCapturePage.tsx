@@ -1020,6 +1020,7 @@ export function DailyCapturePage() {
   const openReviewForCapture = useCallback((record: SalesActivityRecord,original?:ClassifiedSalesActivity) => {
     const parsedSet = parseCapture({
       rawCapture: record.rawNote,
+      confirmedActivityAccount: record.accountName,
       captureDate: record.activityDate,
       // The scope the operator confirmed above the Save button. Every accepted
       // fact inherits it, so nobody is asked which deal this is seven times.
@@ -1324,6 +1325,13 @@ export function DailyCapturePage() {
           and then unmounted in the same moment. It is said here instead. */}
       {!reviewSet && reviewMessage && (
         <p role="status" className="rounded-[13px] bg-tint-green-bg px-4 py-2.5 text-sm font-semibold text-tint-green-ink">{reviewMessage}</p>
+      )}
+
+      {!reviewSet && captureMode === 'note' && !rawNote.trim() && (
+        <Link to="/app/reviews?intake=supplier"
+          className="inline-flex min-h-11 items-center self-start text-sm font-semibold text-brand-blue underline">
+          Receive a supplier statement
+        </Link>
       )}
 
       {!reviewSet && lastSavedActivity && linkedReviewOpportunity && location.state?.reviewReturn && (

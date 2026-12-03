@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
+import { isDemoWorkspaceActive } from '../../lib/demoMode';
 import { guardLocalWorkspaceScope } from '../../services/localWorkspaceOwner';
 import { loadPlanItems, loadPlanItemsForWorkspace } from '../../services/planItemStore';
 import { loadSalesWorkspaceData } from '../../services/workspaceData';
@@ -15,24 +16,27 @@ const review = '/app/reviews';
 const plan = (date: string) => `/app/timeline?view=upcoming&date=${encodeURIComponent(date)}`;
 
 export function ReviewPlanDraftPanel({
-  origin, date, scope, ownerId, workspaceName, proposal, sources, loading, unavailable, records, onSave, retry,
+  origin, date, scope, ownerId, sampleWorkspace, workspaceName, proposal, opportunities, sources, loading, unavailable, records, onSave, retry,
 }: {
   origin: ReviewPlanHandoff;
   date: string;
   scope: string;
-  ownerId?: string;
+  ownerId?: string | null;
+  sampleWorkspace: boolean;
   workspaceName: string;
   proposal?: RankedRecommendation;
+  opportunities?: readonly { id: string; opportunityName: string }[];
   sources?: ReadonlyMap<string, string | null>;
   loading: boolean;
   unavailable: boolean;
   records: readonly PlanRecord[];
-  onSave: (ownerId: string, record: PlanRecord) => Promise<boolean>;
+  onSave: (ownerId: string | null, record: PlanRecord) => Promise<boolean>;
   retry: () => void;
 }) {
   const navigate = useNavigate();
-  const wrongScope = !ownerId || origin.scope !== scope;
+  const wrongScope = ownerId === undefined || origin.scope !== scope;
   const citations = origin.sourceRecordIds.map(id => sources?.get(id));
+  const deal = opportunities?.find(item => item.id === proposal?.opportunityId);
   const eligible = Boolean(proposal?.accountName && (proposal.threadId || proposal.opportunityId || proposal.commitmentId));
   const stale = !eligible || citations.some(label => typeof label !== 'string')
     || proposal?.sourceRecordIds.some(id => !origin.sourceRecordIds.includes(id))
@@ -49,7 +53,10 @@ export function ReviewPlanDraftPanel({
     return () => { mounted.current = false; };
   }, []);
 
-  const label = editedLabel ?? (eligible ? proposal?.candidateAction || proposal?.recommendedAction || '' : '');
+  const proposedLabel = proposal?.verifiedPrerequisiteId && proposal.question
+    ? proposal.question
+    : proposal?.candidateAction || proposal?.recommendedAction || '';
+  const label = editedLabel ?? (eligible ? proposedLabel : '');
   const parsed = splitBracketTag(label);
   const candidate = {
     date: draftDate,
@@ -57,10 +64,10 @@ export function ReviewPlanDraftPanel({
     linkedAccountName: proposal?.accountName, linkedOpportunityId: proposal?.opportunityId || undefined,
     reviewProposal: { proposalId: origin.proposalId, sourceRecordIds: origin.sourceRecordIds },
   };
-  const duplicate = matchingReviewPlanItem(records, candidate, false);
+  const duplicate = matchingReviewPlanItem(records, candidate, sampleWorkspace);
 
   const save = async () => {
-    if (inFlight.current || !ownerId || wrongScope || loading || unavailable || stale || changedEvidence || duplicate
+    if (inFlight.current || ownerId === undefined || wrongScope || loading || unavailable || stale || changedEvidence || duplicate
         || !candidate.label.trim() || !isValidBusinessDate(draftDate)) return;
     inFlight.current = true;
     setSaving(true);
@@ -70,28 +77,29 @@ export function ReviewPlanDraftPanel({
       const [hash, workspace, latestPlan] = await Promise.all([
         crypto.subtle.digest('SHA-256', new TextEncoder().encode(origin.proposalId)),
         loadSalesWorkspaceData(ownerId, { force: true, waitForCloud: true }),
-        loadPlanItemsForWorkspace(ownerId),
+        loadPlanItemsForWorkspace(ownerId, sampleWorkspace),
       ]);
       if (!mounted.current) return;
       assertCurrent();
+      if (ownerId === null && !isDemoWorkspaceActive()) return;
       const commitments = mergePlanCommitments(workspace.commitments, {
-        activities: workspace.activities, planItems: latestPlan, includeSampleRecords: false,
+        activities: workspace.activities, planItems: latestPlan, includeSampleRecords: sampleWorkspace,
       });
       const threads = resolveCommercialThreads({
         storedThreads: workspace.threads, opportunities: workspace.opportunities,
         activities: workspace.activities, quotes: workspace.quotes, commitments,
       });
-      const latestSources = indexCommercialReviewSources(workspace, threads, commitments, false);
+      const latestSources = indexCommercialReviewSources(workspace, threads, commitments, sampleWorkspace);
       if (origin.sourceRecordIds.some(id => typeof latestSources.get(id) !== 'string')) {
         setChangedEvidence(true);
         return;
       }
       const record = {
-        ...createPersonalPlanRecord({ ...candidate, label, source: 'user' }),
+        ...createPersonalPlanRecord({ ...candidate, label, source: sampleWorkspace ? 'demo' : 'user', isSample: sampleWorkspace }),
         id: 'review-plan-' + Array.from(new Uint8Array(hash), byte => byte.toString(16).padStart(2, '0')).join(''),
         reviewProposal: candidate.reviewProposal,
       };
-      if (matchingReviewPlanItem([...latestPlan, ...loadPlanItems()], record, false)) {
+      if (matchingReviewPlanItem([...latestPlan, ...loadPlanItems()], record, sampleWorkspace)) {
         setError('A matching Plan item appeared. Open Plan to review it before saving.');
         return;
       }
@@ -126,7 +134,8 @@ export function ReviewPlanDraftPanel({
         </>
         : (
           <form onSubmit={event => { event.preventDefault(); void save(); }} className="space-y-3">
-            <p className="text-sm text-muted">{workspaceName} · Proposed</p>
+            <p className="text-sm text-muted">{workspaceName} · Proposed{ownerId === null ? ' · This browser only' : ''}</p>
+            <p className="text-sm">{proposal?.accountName}{deal && <> · {deal.opportunityName}</>}</p>
             <label className="block text-sm font-semibold">Follow-up
               <input autoFocus className="mt-1 block min-h-11 w-full rounded-lg border border-line px-3"
                 value={label} maxLength={500} disabled={saving} onChange={event => setEditedLabel(event.target.value)} required />
