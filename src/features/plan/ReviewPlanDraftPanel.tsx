@@ -3,20 +3,22 @@ import { Link, useNavigate } from 'react-router-dom';
 import { isDemoWorkspaceActive } from '../../lib/demoMode';
 import { guardLocalWorkspaceScope } from '../../services/localWorkspaceOwner';
 import { loadPlanItems, loadPlanItemsForWorkspace } from '../../services/planItemStore';
-import { loadSalesWorkspaceData } from '../../services/workspaceData';
+import { getWorkspaceSyncStatus } from '../../services/workspaceSyncStatus';
+import type { CommercialCommitment } from '../../domain/commercialKernel/types';
+import { loadSalesWorkspaceData, type SalesWorkspaceData } from '../../services/workspaceData';
 import { formatSafeBusinessDate, isValidBusinessDate } from '../../utils/safeDate';
 import { matchingReviewPlanItem, type ReviewPlanHandoff } from '../../utils/reviewPlanDraft';
 import { createPersonalPlanRecord, splitBracketTag, type PlanRecord } from '../../utils/weeklyPlan';
 import type { RankedRecommendation } from '../../domain/commercialKernel/rankRecommendations';
 import { resolveCommercialThreads } from '../../domain/commercialKernel/deriveThreads';
 import { mergePlanCommitments } from '../../domain/commercialKernel/derivePlanCommitments';
-import { indexCommercialReviewSources } from '../threads/commercialReviewSources';
+import { commercialReviewEvidenceBasis, indexCommercialReviewSources } from '../threads/commercialReviewSources';
 
 const review = '/app/reviews';
 const plan = (date: string) => `/app/timeline?view=upcoming&date=${encodeURIComponent(date)}`;
 
 export function ReviewPlanDraftPanel({
-  origin, date, scope, ownerId, sampleWorkspace, workspaceName, proposal, opportunities, sources, loading, unavailable, records, onSave, retry,
+  origin, date, scope, ownerId, sampleWorkspace, workspaceName, proposal, workspace, commitments, sources, loading, unavailable, records, onSave, retry,
 }: {
   origin: ReviewPlanHandoff;
   date: string;
@@ -25,7 +27,8 @@ export function ReviewPlanDraftPanel({
   sampleWorkspace: boolean;
   workspaceName: string;
   proposal?: RankedRecommendation;
-  opportunities?: readonly { id: string; opportunityName: string }[];
+  workspace: SalesWorkspaceData | null;
+  commitments: readonly CommercialCommitment[];
   sources?: ReadonlyMap<string, string | null>;
   loading: boolean;
   unavailable: boolean;
@@ -36,11 +39,17 @@ export function ReviewPlanDraftPanel({
   const navigate = useNavigate();
   const wrongScope = ownerId === undefined || origin.scope !== scope;
   const citations = origin.sourceRecordIds.map(id => sources?.get(id));
-  const deal = opportunities?.find(item => item.id === proposal?.opportunityId);
+  const deal = workspace?.opportunities.find(item => item.id === proposal?.opportunityId);
   const eligible = Boolean(proposal?.accountName && (proposal.threadId || proposal.opportunityId || proposal.commitmentId));
   const stale = !eligible || citations.some(label => typeof label !== 'string')
     || proposal?.sourceRecordIds.some(id => !origin.sourceRecordIds.includes(id))
     || origin.sourceRecordIds.some(id => !proposal?.sourceRecordIds.includes(id));
+  const basis = commercialReviewEvidenceBasis(origin.sourceRecordIds, workspace, commitments, sources, sampleWorkspace);
+  const [reviewedBasis, setReviewedBasis] = useState<string>();
+  useEffect(() => {
+    if (basis && !wrongScope && !loading && !unavailable && !stale) setReviewedBasis(current => current ?? basis);
+  }, [basis, wrongScope, loading, unavailable, stale]);
+  const evidenceChanged = Boolean(reviewedBasis && basis !== reviewedBasis);
   const [editedLabel, setEditedLabel] = useState<string | undefined>();
   const [draftDate, setDraftDate] = useState(date);
   const [saving, setSaving] = useState(false);
@@ -67,7 +76,7 @@ export function ReviewPlanDraftPanel({
   const duplicate = matchingReviewPlanItem(records, candidate, sampleWorkspace);
 
   const save = async () => {
-    if (inFlight.current || ownerId === undefined || wrongScope || loading || unavailable || stale || changedEvidence || duplicate
+    if (inFlight.current || ownerId === undefined || wrongScope || loading || unavailable || stale || evidenceChanged || changedEvidence || !reviewedBasis || duplicate
         || !candidate.label.trim() || !isValidBusinessDate(draftDate)) return;
     inFlight.current = true;
     setSaving(true);
@@ -82,6 +91,10 @@ export function ReviewPlanDraftPanel({
       if (!mounted.current) return;
       assertCurrent();
       if (ownerId === null && !isDemoWorkspaceActive()) return;
+      if (ownerId && getWorkspaceSyncStatus().state === 'error') {
+        setError('Could not recheck the account evidence. Reconnect and try again. Your edits are still here.');
+        return;
+      }
       const commitments = mergePlanCommitments(workspace.commitments, {
         activities: workspace.activities, planItems: latestPlan, includeSampleRecords: sampleWorkspace,
       });
@@ -90,7 +103,7 @@ export function ReviewPlanDraftPanel({
         activities: workspace.activities, quotes: workspace.quotes, commitments,
       });
       const latestSources = indexCommercialReviewSources(workspace, threads, commitments, sampleWorkspace);
-      if (origin.sourceRecordIds.some(id => typeof latestSources.get(id) !== 'string')) {
+      if (commercialReviewEvidenceBasis(origin.sourceRecordIds, workspace, commitments, latestSources, sampleWorkspace) !== reviewedBasis) {
         setChangedEvidence(true);
         return;
       }
@@ -126,7 +139,7 @@ export function ReviewPlanDraftPanel({
         : loading ? <p role="status">Checking the proposal and Plan items…</p>
         : unavailable ? <><p role="alert">The proposal evidence is unavailable. Your draft is still open.</p>
           <button type="button" className="min-h-11 font-semibold text-brand-blue underline" onClick={retry}>Retry evidence</button></>
-        : stale || changedEvidence ? <>
+        : stale || evidenceChanged || changedEvidence ? <>
           <p role="alert">The proposal or its source evidence changed. Open Review to choose a current proposal.</p>
           {editedLabel?.trim() && <label className="block text-sm font-semibold">Your unsaved wording
             <textarea readOnly value={editedLabel} className="mt-1 block w-full rounded-lg border border-line px-3 py-2" />
@@ -155,7 +168,7 @@ export function ReviewPlanDraftPanel({
             </p>}
             {duplicate && <Link replace to={plan(duplicate.date)} className="inline-flex min-h-11 items-center font-semibold text-brand-blue underline">Open matching Plan week</Link>}
             {error && <p role="alert">{error}</p>}
-            <button type="submit" disabled={saving || Boolean(duplicate) || !candidate.label.trim() || !isValidBusinessDate(draftDate)}
+            <button type="submit" disabled={saving || !reviewedBasis || Boolean(duplicate) || !candidate.label.trim() || !isValidBusinessDate(draftDate)}
               className="min-h-11 rounded-lg bg-brand-blue px-4 font-semibold text-white disabled:opacity-50">Save to Plan</button>
           </form>
         )}

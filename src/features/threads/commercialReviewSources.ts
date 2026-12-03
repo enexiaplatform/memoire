@@ -41,3 +41,24 @@ export function resolveCommercialReviewSources(ids: readonly string[], sources?:
     return { id, status: 'available', label };
   });
 }
+
+/** Compare only this draft's referenced business records. The basis stays in memory. */
+export function commercialReviewEvidenceBasis(
+  ids: readonly string[],
+  workspace: Pick<SalesWorkspaceData, 'opportunities' | 'quotes' | 'evidence' | 'conditions' | 'requirements' | 'dependencies' | 'timing'> | null,
+  commitments: readonly Pick<CommercialCommitment, 'id' | 'isSample' | 'commitmentText' | 'currentDueDate' | 'opportunityId' | 'status' | 'ownerLabel'>[],
+  labels: ReviewSources | undefined,
+  sampleWorkspace: boolean,
+): string | undefined {
+  if (!workspace || !labels || ids.some(id => typeof labels.get(id) !== 'string')) return;
+  const rows = [...workspace.opportunities, ...workspace.quotes, ...workspace.evidence,
+    ...workspace.conditions, ...workspace.requirements, ...workspace.dependencies, ...workspace.timing,
+    ...commitments.map(({ id, isSample, commitmentText, currentDueDate, opportunityId, status, ownerLabel }) =>
+      ({ id, isSample, commitmentText, currentDueDate, opportunityId, status, ownerLabel }))];
+  const selected = new Map(rows.filter(row => Boolean(row.isSample || ('source' in row && row.source === 'demo')) === sampleWorkspace)
+    .map(row => [row.id, row]));
+  return JSON.stringify([...ids].sort().map(id => [id, labels.get(id), selected.get(id)]), (_key, value: unknown) =>
+    value && typeof value === 'object' && !Array.isArray(value)
+      ? Object.fromEntries(Object.entries(value).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0))
+      : value);
+}

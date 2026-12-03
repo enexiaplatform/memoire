@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { createHmac, randomBytes, randomUUID } from 'node:crypto';
+import { createHash, createHmac, randomBytes, randomUUID } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { createServer } from 'node:http';
 import { existsSync, readFileSync, readdirSync, statSync, mkdirSync, writeFileSync } from 'node:fs';
@@ -58,18 +58,24 @@ async function verifyScopedPayment(fixture) {
   let browser;
   try {
     browser = await chromium.launch();
-    const context = await browser.newContext({ viewport: { width: 390, height: 844 }, timezoneId: 'UTC', serviceWorkers: 'block' });
-    await context.route('**/*', route => new URL(route.request().url()).origin === origin ? route.continue() : route.abort());
-    await context.addInitScript(({ session, workspace }) => {
-      if (sessionStorage.getItem('ephemeral-payment-init')) return;
-      localStorage.setItem('memoire.supabase.auth', JSON.stringify(session));
-      sessionStorage.setItem('memoire.active-data-workspace.v1:' + session.user.id, workspace);
-      sessionStorage.setItem('ephemeral-payment-init', 'true');
-    }, { session: fixture.owner.session, workspace: book.id });
-    const page = await context.newPage();
-    page.setDefaultTimeout(20_000);
-    await page.goto(origin + '/app/revenue?view=collections&orderId=' + dealId);
-    const row = page.locator('li').filter({ has: page.getByRole('button', { name: new RegExp(title) }) });
+    const open = async () => {
+      const context = await browser.newContext({ viewport: { width: 390, height: 844 }, timezoneId: 'UTC', serviceWorkers: 'block' });
+      await context.route('**/*', route => new URL(route.request().url()).origin === origin ? route.continue() : route.abort());
+      await context.addInitScript(({ session, workspace }) => {
+        if (sessionStorage.getItem('ephemeral-payment-init')) return;
+        localStorage.setItem('memoire.supabase.auth', JSON.stringify(session));
+        sessionStorage.setItem('memoire.active-data-workspace.v1:' + session.user.id, workspace);
+        sessionStorage.setItem('ephemeral-payment-init', 'true');
+      }, { session: fixture.owner.session, workspace: book.id });
+      const page = await context.newPage();
+      page.setDefaultTimeout(20_000);
+      await page.goto(origin + '/app/revenue?view=collections&orderId=' + dealId);
+      const row = page.locator('li').filter({ has: page.getByRole('button', { name: new RegExp(title) }) });
+      await row.getByLabel('Amount (USD)', { exact: true }).waitFor();
+      return { context, page, row };
+    };
+    const [{ page, row }, stale, offline] = await Promise.all([open(), open(), open()]);
+    await offline.context.setOffline(true);
     const record = async amount => {
       await row.getByLabel('Amount (USD)', { exact: true }).fill(String(amount));
       await row.getByLabel('Payment reference (optional)', { exact: true }).fill('SYNTHETIC-TRANSFER-001');
@@ -96,6 +102,29 @@ async function verifyScopedPayment(fixture) {
     assert.equal(denied.data, null);
     await page.goto(origin + '/app/revenue?view=collections&orderId=' + dealId);
     await row.getByText(/Ref\. SYNTHETIC-TRANSFER-001/).waitFor();
+    await stale.row.getByLabel('Amount (USD)', { exact: true }).fill('400');
+    await stale.row.getByRole('button', { name: 'Record', exact: true }).press('Enter');
+    await stale.row.getByRole('alert').filter({ hasText: 'Possible duplicate payment' }).waitFor();
+    assert.deepEqual((await stored(book)).data?.payload?.receipts.map(item => item.amount), [400]);
+    results.checks.stale_second_device_payment_warning = 'PASS';
+
+    await offline.row.getByLabel('Amount (USD)', { exact: true }).fill('150');
+    await offline.row.getByRole('button', { name: 'Record', exact: true }).press('Enter');
+    await offline.row.getByRole('status').filter({ hasText: 'Matching payments on other devices could not be checked' }).waitFor();
+    assert.deepEqual((await stored(book)).data?.payload?.receipts.map(item => item.amount), [400]);
+    await offline.context.setOffline(false);
+    let recovered;
+    for (let attempt = 0; attempt < 50; attempt++) {
+      const result = await stored(book);
+      assert.equal(result.error?.message, undefined);
+      if (result.data?.payload?.receipts.some(item => item.amount === 150)) {
+        recovered = result.data.payload.receipts.map(item => item.amount).sort((a, b) => a - b);
+        break;
+      }
+      await new Promise(resolve => setTimeout(resolve, 500));
+    }
+    assert.deepEqual(recovered, [150, 400]);
+    results.checks.offline_payment_outbox_recovery = 'PASS';
     results.checks.scoped_payment_reference = 'PASS';
   } finally {
     await browser?.close();
@@ -107,6 +136,35 @@ async function verifyScopedPayment(fixture) {
     assert.equal(removed.error?.message, undefined);
     assert.equal(removed.data.id, dealId);
     results.checks.scoped_payment_cleanup = 'PASS';
+  }
+}
+
+async function verifyConcurrentDraftSave(fixture) {
+  const [book, sibling] = fixture.books;
+  const proposalId = 'fixture-review-' + randomUUID();
+  const id = 'review-plan-' + createHash('sha256').update(proposalId).digest('hex');
+  const date = new Date().toISOString().slice(0, 10);
+  const write = label => book.scoped.from('plan_items').upsert({
+    user_id: book.owner, id, payload: { id, date, label, done: false, reviewProposal: { proposalId, sourceRecordIds: ['fixture'] } },
+  }, { onConflict: 'user_id,id', ignoreDuplicates: true }).select('id').maybeSingle();
+  const read = scope => scope.scoped.from('plan_items').select('payload').eq('id', id);
+  try {
+    const writes = await Promise.all([write('Seller draft A'), write('Seller draft B')]);
+    assert.deepEqual(writes.map(result => result.error), [null, null]);
+    assert.equal(writes.filter(result => result.data?.id === id).length, 1);
+    const canonical = await read(book);
+    assert.equal(canonical.error, null);
+    assert.equal(canonical.data.length, 1);
+    assert.match(canonical.data[0].payload.label, /^Seller draft [AB]$/);
+    assert.equal((await write('Replay must not overwrite')).data, null);
+    assert.deepEqual((await read(book)).data, canonical.data);
+    const foreign = await read(sibling);
+    assert.equal(foreign.error, null);
+    assert.deepEqual(foreign.data, []);
+    results.checks.concurrent_proposal_insert_and_replay = 'PASS';
+  } finally {
+    const removed = await book.scoped.from('plan_items').delete().eq('id', id);
+    assert.equal(removed.error, null);
   }
 }
 
@@ -309,6 +367,7 @@ try {
       const removed = await book.scoped.from('supplier_commitments').delete().eq('id', promiseId);
       assert.equal(removed.error, null);
       results.checks.supplier_context_scope = 'PASS';
+      await verifyConcurrentDraftSave(fixture);
       await verifyScopedPayment(fixture);
       console.log(label, results.migration);
     },

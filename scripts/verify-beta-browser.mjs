@@ -1,0 +1,157 @@
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { mkdir, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { chromium } from 'playwright';
+import { seedFounderCommercialDay } from './fixtures/founder-commercial-day.mjs';
+
+const base = new URL(process.env.MEMOIRE_BROWSER_BASE || 'http://127.0.0.1:4924');
+assert.equal(base.hostname, '127.0.0.1');
+const browser = await chromium.launch(process.argv.includes('--system-chrome') ? { channel: 'chrome' } : {});
+const output = process.env.MEMOIRE_BETA_EVIDENCE;
+if (output) await mkdir(output, { recursive: true });
+const git = (...args) => execFileSync('git', args, { encoding: 'utf8' }).trim();
+const report = { sha: git('rev-parse', 'HEAD'), tree: git('rev-parse', 'HEAD^{tree}'), scenarios: [], benchmark: [] };
+const question = 'Will the lab approve the verified LIMS configuration?';
+const opportunity = '10000000-0000-4000-8000-000000000001';
+const account = 'Fictional Redwood University';
+
+async function run(width, scenario, exercise) {
+  const context = await browser.newContext({
+    viewport: { width, height: 950 }, timezoneId: 'UTC', serviceWorkers: 'block', reducedMotion: 'reduce',
+  });
+  try {
+    await context.route('**/*', route => new URL(route.request().url()).origin === base.origin ? route.continue() : route.abort());
+    if (scenario === 'Empty') {
+      await context.addInitScript(() => localStorage.setItem('memoire_demo_workspace', 'interactive-demo'));
+    } else await context.addInitScript(seedFounderCommercialDay, { origin: base.origin, partial: scenario === 'Partial' });
+    const page = await context.newPage();
+    page.setDefaultTimeout(11_000);
+    const errors = [];
+    page.on('pageerror', error => errors.push(error.message));
+    const button = (name, root = page) => root.getByRole('button', { name, exact: true });
+    const primary = page.getByRole('navigation', { name: 'Primary', exact: true });
+    const quick = page.getByRole('navigation', { name: 'Quick navigation', exact: true });
+    const nav = async name => {
+      if (name === 'Capture') return page.getByRole('link', { name, exact: true }).click();
+      if (width < 1024) {
+        const link = quick.getByRole('link', { name: name === 'Opportunities' ? 'Deals' : name, exact: true });
+        if (await link.count()) return link.click();
+        await button('More', quick).click();
+      }
+      return (name === 'Opportunities' ? primary.locator('a[href="/app/opportunities"]') : primary.getByRole('link', { name, exact: true })).click();
+    };
+    const shot = async name => { if (output) await page.screenshot({ path: join(output, width + '-' + scenario + '-' + name + '.png') }); };
+    await page.goto(new URL('/app/start', base).href);
+    await shot('Welcome');
+    for (const name of ['Continue', 'Save and continue', 'Start with something real']) await button(name).click();
+    await page.getByRole('heading', { name: 'Paste the note. Keep the memory.' }).waitFor();
+    await exercise({ page, button, nav, shot });
+    assert.deepEqual(errors, []);
+  } finally {
+    await context.close();
+  }
+}
+
+const plans = page => page.evaluate(() => JSON.parse(localStorage.getItem('memoire.planItems.v1') || '[]'));
+const followUp = page => page.getByRole('region', { name: 'Verified evidence follow-up' }).getByRole('link', { name: 'Plan follow-up' });
+
+try {
+  for (const width of [1440, 390]) {
+    for (const scenario of ['Complete', 'Partial', 'Empty']) await run(width, scenario, async ({ page, button, nav, shot }) => {
+      const main = page.getByRole('main');
+      const paths = [];
+      for (const [name, route, ready] of [
+        ['Today','/app/today', (scenario === 'Empty' ? page.getByRole('heading', { name: /Good morning|Good afternoon|Good evening|Start with something real/ }).first() : page.getByRole('link', { name: /Overdue cash/ }))],
+        ['Capture','/app/capture', main.getByRole('heading', { name: 'Paste the note. Keep the memory.' })],
+        ['Plan','/app/timeline', main.getByRole('region', { name: /, today$/ })],
+        ['Accounts','/app/accounts', main.getByRole('heading', { name: 'Accounts', exact: true })],
+        ['Opportunities','/app/opportunities', main.getByRole('heading', { name: 'Opportunities', exact: true })],
+        ['Money','/app/revenue', main.getByRole('heading', { name: 'Orders', exact: true })],
+        ['Review','/app/reviews', main.getByRole('heading', { name: 'Review', exact: true })],
+      ]) {
+        await nav(name);
+        await page.waitForURL(url => url.pathname === route);
+        await ready.waitFor();
+        if (name === 'Today' && scenario === 'Complete') await followUp(page).waitFor();
+        paths.push(route);
+        await shot(name);
+      }
+      await button('Search Memoire').click();
+      const search = page.getByRole('dialog', { name: 'Search Memoire' });
+      const query = search.getByRole('textbox', { name: 'Search Memoire' });
+      await query.fill(scenario === 'Empty' ? 'fictional missing beta customer' : 'Slide scanner qualification');
+      if (scenario === 'Empty') {
+        await search.getByText('Nothing matched that name.').waitFor();
+        await shot('Search');
+        await query.press('Escape');
+      } else {
+        const result = search.getByRole('button', { name: /Opportunity.*Slide scanner qualification|Deal.*Slide scanner qualification/i }).first();
+        await result.waitFor();
+        await shot('Search');
+        await result.click();
+        await page.getByRole('dialog', { name: 'Opportunity details' }).getByRole('heading', { name: 'Slide scanner qualification' }).waitFor();
+        await button('Close', page.getByRole('dialog', { name: 'Opportunity details' })).click();
+      }
+      await nav('Today');
+      await page.reload();
+      await (scenario === 'Empty' ? page.getByRole('heading', { name: /Good morning|Good afternoon|Good evening|Start with something real/ }).first() : page.getByRole('link', { name: /Overdue cash/ })).waitFor();
+      if (scenario === 'Complete') await followUp(page).waitFor();
+      report.scenarios.push({ width, scenario, paths, search: 'PASS', returning: 'PASS' });
+    });
+
+    // Both paths start on Today with identical wording, date and deal.
+    for (const path of ['manual', 'prefilled']) await run(width, 'Complete', async ({ page, button, nav, shot }) => {
+      await nav('Today');
+      await followUp(page).waitFor();
+      let clicks = 0;
+      let entries = 0;
+      let keySubmissions = 0;
+      if (path === 'manual') {
+        await nav('Plan'); clicks++;
+        await button('Add a plan item', page.getByRole('region', { name: /, today$/ })).click(); clicks++;
+        const input = page.getByRole('textbox', { name: /^Add an item to/ });
+        await input.fill('Slide scanner qualification'); entries++;
+        await page.getByRole('button', { name: /Slide scanner qualification/ }).filter({ hasText: account }).click(); clicks++;
+        await input.fill(question); entries++;
+        await input.press('Enter'); keySubmissions++;
+      } else {
+        await followUp(page).click(); clicks++;
+        const draft = page.getByRole('region', { name: 'Review follow-up draft' });
+        assert.equal(await draft.getByLabel('Follow-up', { exact: true }).inputValue(), question);
+        await shot('Benchmark-prefilled');
+        await button('Save to Plan', draft).click(); clicks++;
+      }
+      await page.getByRole('checkbox', { name: /Mark "Will the lab approve/ }).waitFor();
+      const found = (await plans(page)).filter(item => item.label === question);
+      assert.equal(found.length, 1);
+      assert.equal(found[0].linkedOpportunityId, opportunity);
+      assert.equal(found[0].done, false);
+      report.benchmark.push({ width, path, clicks, entries, keySubmissions, total: clicks + entries + keySubmissions, date: found[0].date });
+    });
+  }
+  for (const width of [1440, 390]) assert.equal(new Set(report.benchmark.filter(row => row.width === width).map(row => row.date)).size, 1);
+
+  await run(1440, 'Complete', async ({ page, button, nav, shot }) => {
+    await nav('Today');
+    await followUp(page).click();
+    const draft = page.getByRole('region', { name: 'Review follow-up draft' });
+    await draft.getByLabel('Follow-up', { exact: true }).fill('My unsaved seller wording');
+    await page.evaluate(() => {
+      const key = 'memoire.commercialEvidence.v1';
+      const rows = JSON.parse(localStorage.getItem(key));
+      rows.find(row => row.id === 'lims-check').evidenceText = 'The supplier document did not cover the lab configuration.';
+      localStorage.setItem(key, JSON.stringify(rows));
+    });
+    await button('Save to Plan', draft).click();
+    await draft.getByRole('alert').filter({ hasText: 'source evidence changed' }).waitFor();
+    assert.equal(await draft.getByLabel('Your unsaved wording').inputValue(), 'My unsaved seller wording');
+    assert.equal((await plans(page)).some(item => item.reviewProposal), false);
+    await shot('Changed-same-ID');
+    report.changedEvidence = 'PASS';
+  });
+} finally {
+  await browser.close();
+  if (output) await writeFile(join(output, 'beta-browser.json'), JSON.stringify(report, null, 2) + '\n');
+  console.log(JSON.stringify(report));
+}

@@ -5,18 +5,31 @@ import { join } from 'node:path';
 import { chromium } from 'playwright';
 import { founderSupplierStatement, seedFounderCommercialDay } from './fixtures/founder-commercial-day.mjs';
 
-const origin = 'http://127.0.0.1:4926';
+const beta = process.argv.includes('--beta-candidate');
+const port = beta ? '4946' : '4926';
+const origin = 'http://127.0.0.1:' + port;
 if ((await readdir('.')).some(name => /^\.env(?:$|\.(?!example$))/i.test(name))) {
   throw new Error('Open this rehearsal in a checkout without application dotenv files.');
 }
 const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(VITE_|SUPABASE|VERCEL|MEMOIRE_STAGING)/i.test(key)));
-const server = spawn(process.execPath, ['node_modules/vite/bin/vite.js', '--host', '127.0.0.1', '--port', '4926', '--strictPort'],
+if (beta) {
+  const build = spawn(process.execPath, ['node_modules/typescript/bin/tsc', '-b'], { env, stdio: 'inherit' });
+  await waitForSuccess(build);
+  await waitForSuccess(spawn(process.execPath, ['node_modules/vite/bin/vite.js', 'build'], { env, stdio: 'inherit' }));
+}
+const server = spawn(process.execPath, ['node_modules/vite/bin/vite.js', ...(beta ? ['preview'] : []), '--host', '127.0.0.1', '--port', port, '--strictPort'],
   { env, stdio: ['ignore', 'pipe', 'inherit'] });
+function waitForSuccess(process) {
+  return new Promise((resolve, reject) => {
+    process.once('error', reject);
+    process.once('exit', code => code === 0 ? resolve() : reject(new Error('The beta rehearsal build failed.')));
+  });
+}
 const ready = new Promise((resolve, reject) => {
   const deadline = setTimeout(() => reject(new Error('The isolated rehearsal server did not start.')), 15_000);
   let output = '';
   server.once('error', error => { clearTimeout(deadline); reject(error); });
-  server.once('exit', () => { clearTimeout(deadline); reject(new Error('The rehearsal server exited. Check that port 4926 is available.')); });
+  server.once('exit', () => { clearTimeout(deadline); reject(new Error('The rehearsal server exited. Check that port ' + port + ' is available.')); });
   server.stdout.on('data', chunk => {
     process.stdout.write(chunk);
     output = (output + chunk).slice(-4096);

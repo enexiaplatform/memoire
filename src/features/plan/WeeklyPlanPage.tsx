@@ -1041,7 +1041,7 @@ export function WeeklyPlanPage({
             : isDemoWorkspaceActive() ? null : undefined}
           sampleWorkspace={sampleDataActive} workspaceName={commercialThreads.workspaceName}
           proposal={commercialThreads.rankedRecommendations.find(item => item.id === reviewPlanDraft.proposalId)}
-          opportunities={commercialThreads.workspace?.opportunities}
+          workspace={commercialThreads.workspace} commitments={commercialThreads.commitments}
           sources={commercialThreads.attentionSources} loading={commercialThreads.attentionLoading}
           unavailable={commercialThreads.attentionUnavailable || Boolean(commercialThreads.attentionError)}
           records={commercialThreads.planItems} retry={commercialThreads.retryAttention}
