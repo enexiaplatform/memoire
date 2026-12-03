@@ -23,6 +23,7 @@ let status: WorkspaceSyncStatus = {
  * pill only moves when the answer itself changes.
  */
 let hasAnswered = false;
+let failedChecks = 0;
 
 export function beginWorkspaceSyncCheck() {
   if (hasAnswered) return;
@@ -42,9 +43,15 @@ export function reportWorkspaceSyncReady() {
 }
 
 export function reportWorkspaceSyncError(message = 'Cloud sync is unavailable. Browser copies remain available.') {
+  failedChecks++;
   hasAnswered = true;
   if (status.state === 'error' && status.message === message) return;
   setStatus({ state: 'error', message });
+}
+
+/** Read before and after a fresh operation that must detect local fallbacks. */
+export function getWorkspaceSyncFailureCount() {
+  return failedChecks;
 }
 
 export function getWorkspaceSyncStatus() {

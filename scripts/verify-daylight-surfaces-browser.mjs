@@ -31,6 +31,9 @@ try {
       assert.equal(reading.ink, 'rgb(11, 20, 28)', `${route}: heading ink`);
       assert.ok(reading.overflow <= 1, `${route} at ${width}px: document overflow ${reading.overflow}px`);
       if (['products', 'reports', 'dashboards'].includes(route)) {
+        if (route === 'products') {
+          await page.locator('summary').filter({ hasText: 'Add catalog entry' }).click();
+        }
         if (route === 'reports') {
           // The white report library is also an aside; only the dark rail gets a white focus ring.
           const template = page.getByRole('button', { name: 'Portfolio Performance', exact: true });
@@ -41,6 +44,7 @@ try {
           }));
           assert.equal(ring.color, 'rgb(25, 118, 210)', 'White report library keyboard focus must remain blue');
           assert.equal(ring.style, 'solid', 'White report library keyboard focus must be visible');
+          await page.locator('summary').filter({ hasText: 'Customize filters, columns and saved report' }).click();
         }
         const button = page.getByRole('button', { name: route === 'products' ? 'Save entry' : route === 'reports' ? 'Run report' : 'Refresh dashboard', exact: true });
         const pill = await button.evaluate(el => ({ radius: getComputedStyle(el).borderRadius, color: getComputedStyle(el).backgroundColor }));

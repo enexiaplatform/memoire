@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { buildCommercialJourneySnapshot, formatJourneyCommitment } from '../src/utils/commercialJourney.ts';
+import { buildMoneyFlow } from '../src/utils/moneyFlow.ts';
+import { buildOrderBook } from '../src/utils/orderToCash.ts';
 
 const today = '2026-07-09';
 
@@ -179,6 +181,57 @@ assert.equal(
 // that a deal states its position, money, risk, and next commitment from the
 // one journey model. The deal drawer carries that, so the contract follows it
 // there rather than protecting a route nobody could reach.
+{
+  const opportunity = makeOpportunity({ nextActionDate: '' });
+  const legacy = makeActivity({ id: 'older', linkedOpportunityId: '', summary: 'Discussed validation.' });
+  const sibling = makeActivity({ id: 'sibling', linkedOpportunityId: 'other-deal', activityDate: today });
+  const ignored = makeActivity({ id: 'ignored', linkStatus: 'Ignored', activityDate: today });
+  const snapshot = buildCommercialJourneySnapshot({
+    opportunity, activities: [legacy, sibling, ignored],
+    objections: [
+      { opportunityId: 'other-deal', accountName: 'Apex Labs', opportunityName: 'Validation', status: 'Open', impact: 'High', objectionText: 'Other deal' },
+      { opportunityId: '', accountName: 'Apex Labs', opportunityName: 'Validation', status: 'Open', impact: 'Low', objectionText: 'Validation timing' },
+    ],
+    quotes: [makeQuote({ opportunityId: 'other-deal' }), makeQuote({ id: 'q/draft', status: 'Draft' })], today,
+  });
+  assert.deepEqual(snapshot.lastTouch, { date: legacy.activityDate, summary: legacy.summary });
+  assert.equal(snapshot.blocker, 'Validation timing');
+  assert.equal(snapshot.position, opportunity.stage);
+  assert.equal(snapshot.moneyStatus, 'Draft quotation');
+  assert.deepEqual(snapshot.moneyReview, { label: 'Open draft quotation', href: '/app/quotes?quoteId=q%2Fdraft', suggestion: null });
+}
+
+// 9. Distinguish a draft, an actual quotation, and the correct order/collection.
+{
+  const deal = makeOpportunity();
+  const draft = makeQuote({ id: 'draft', status: 'Draft', amount: 1_000_000_000 });
+  const recentlyRejected = makeQuote({ id: 'rejected', status: 'Rejected' });
+  const pipeline = buildMoneyFlow({ opportunities: [deal], quotes: [draft, recentlyRejected], today });
+  assert.deepEqual(pipeline.threads.map(thread => thread.id), ['opp-opp-1']);
+  const draftOrder = buildOrderBook({ opportunities: [{ ...deal, status: 'Won' }], quotes: [draft], milestoneRecords: [], today }).orders[0];
+  assert.equal(draftOrder.amount, deal.estimatedValue);
+  assert.equal(draftOrder.quoteCount, 1);
+  const sent = buildCommercialJourneySnapshot({
+    opportunity: deal, quotes: [makeQuote({ status: 'Sent' })], activities: [], objections: [], today,
+  });
+  assert.equal(sent.position, 'Quoted');
+  assert.equal(sent.moneyReview.href, '/app/quotes?quoteId=q-1');
+  assert.ok(sent.moneyReview.suggestion.includes('Follow up'));
+  const order = buildCommercialJourneySnapshot({
+    opportunity: makeOpportunity({ status: 'Won' }), quotes: [draft, makeQuote({ poStatus: 'Pending', deliveryStatus: 'Pending' })],
+    activities: [], objections: [], receivableRecords: [], today,
+  });
+  assert.equal(order.position, 'Pending PO');
+  assert.equal(order.moneyReview.href, '/app/revenue?orderId=opp-1');
+  const collection = buildCommercialJourneySnapshot({
+    opportunity: makeOpportunity({ status: 'Won' }), quotes: [makeQuote()],
+    activities: [], objections: [], receivableRecords: [], today,
+  });
+  assert.equal(collection.position, 'Pending payment');
+  assert.equal(collection.moneyReview.href, '/app/revenue?view=collections&orderId=opp-1');
+  assert.equal(collection.nextCommitment.action, 'Send revised quote');
+}
+
 const dealDrawer = readFileSync(new URL('../src/features/opportunities/OpportunitiesPage.tsx', import.meta.url), 'utf8');
 for (const marker of ['buildCommercialJourneySnapshot', 'formatJourneyCommitment', 'moneyStatus', 'riskStatus']) {
   assert.ok(dealDrawer.includes(marker), `Deal drawer missing journey marker: ${marker}`);

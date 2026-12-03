@@ -12,7 +12,8 @@ const page = readFileSync('src/features/opportunities/OpportunitiesPage.tsx', 'u
 assert.ok(page.includes('<DealFirstThingHead'), 'the drawer must render the first-thing head');
 assert.ok(page.includes('function DealFirstThingHead'), 'the head component must exist');
 assert.ok(page.includes('buildCommercialJourneySnapshot({'), 'the head must read the journey snapshot');
-assert.ok(/Do this first/.test(page), 'the head leads with the first action');
+assert.ok(/Recorded next action/.test(page), 'the head distinguishes the recorded action from a suggestion');
+assert.ok(page.includes('Suggested: {snapshot.moneyReview.suggestion}'), 'money guidance is explicitly advisory');
 
 // 2. The head sits ABOVE the CRM form and the deep analysis.
 const headAt = page.indexOf('<DealFirstThingHead');
@@ -68,7 +69,8 @@ for (const panel of ['<StakeholderMap', '<MeddicLitePanel', '<OpportunityCommerc
     closingCopy > foldEnd && closingCopy < saveAt,
     'the closing copy renders outside the fold and above the save it is a condition of',
   );
-  assert.match(page, /currentOpportunity && !closingThisDeal && \(/, 'the folded copy is skipped while the close-out is open');
+  assert.match(page, /currentOpportunity && !closingThisDeal && !reviewOutcome && \(/,
+    'the folded copy is skipped when the close-out or linked evidence is open');
 }
 
 // 4. The head shows the money-spine trio (money / risk / blocker) and next commitment.

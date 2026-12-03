@@ -2,6 +2,8 @@ import { CommercialStatePanel } from './CommercialStatePanel';
 import { HistoricalOpportunityDrawer } from './HistoricalOpportunityDrawer';
 import { useEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
+import { useReviewOpportunityLink } from '../../hooks/useReviewOpportunityLink';
+import { ReviewOpportunityLinkNotice } from '../../components/ReviewOpportunityLinkNotice';
 import { ThreadsSection } from '../threads/ThreadsSection';
 import { DeltaPanel } from '../threads/DeltaPanel';
 import {
@@ -142,7 +144,7 @@ import {
 } from '../../utils/procurementPath';
 import { explainPipelineRisk } from '../../utils/revenueView';
 import { stageForStatus, statusForStage } from '../../utils/opportunityOutcome';
-import { accountKey, normalizeEntityName, sameAccount } from '../../utils/accountIdentity';
+import { accountKey, matchesOpportunityReference, normalizeEntityName, sameAccount } from '../../utils/accountIdentity';
 import { checkAccountName, type AccountNameCheck } from '../../utils/accountDuplicates';
 import { analyzeStakeholderCoverage, getStakeholdersForOpportunity } from '../../utils/stakeholderGraph';
 import { normalizeMeddicRole } from '../../utils/meddicStakeholderMap';
@@ -237,7 +239,7 @@ const defaultPageSize = 25;
 const founderCoreSourceSystem = 'founder_core_fy26';
 
 export function OpportunitiesPage() {
-  const { user } = useAuthContext();
+  const { user, session } = useAuthContext();
   const [searchParams, setSearchParams] = useSearchParams();
   const navigate = useNavigate();
   const [opportunities, setOpportunities] = useState<CrmLiteOpportunity[]>([]);
@@ -313,6 +315,9 @@ export function OpportunitiesPage() {
   const [lastWorkspaceRefreshAt, setLastWorkspaceRefreshAt] = useState('');
   const sampleDataActive = hasLocalSampleData();
   const dataUserId = sampleDataActive ? undefined : user?.id;
+  const { status: reviewOpportunityLink, retry: retryOpportunity, opportunity: linkedReviewOpportunity } =
+    useReviewOpportunityLink(dataUserId, session?.access_token);
+  const reviewOutcome = reviewOpportunityLink === 'available' && searchParams.get('reviewOutcome') === '1';
   const getAnalyticsDataMode = (syncIssue = false): AnalyticsDataMode => {
     if (sampleDataActive) return 'demo-local';
     if (syncIssue) return 'sync-failed';
@@ -622,7 +627,8 @@ export function OpportunitiesPage() {
 
     const opportunityId = searchParams.get('opportunityId');
     if (opportunityId && !loading) {
-      const opportunity = opportunities.find((item) => item.id === opportunityId);
+      if (reviewOpportunityLink === 'checking' || reviewOpportunityLink === 'unavailable') return;
+      const opportunity = linkedReviewOpportunity || opportunities.find((item) => item.id === opportunityId);
       if (opportunity || searchParams.has('asOf')) {
         setEditingOpportunity(opportunity || null);
         if(opportunity)setForm(opportunityToForm(opportunity));
@@ -655,7 +661,7 @@ export function OpportunitiesPage() {
     }
     // Query params are only used as one-shot entry points.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [searchParams.toString(), loading, opportunities]);
+  }, [searchParams.toString(), loading, opportunities, reviewOpportunityLink, linkedReviewOpportunity]);
 
   const parseCsvImport = () => {
     // Rebuilt unconditionally and read from the return value. The old guard
@@ -1126,6 +1132,12 @@ export function OpportunitiesPage() {
     }
   };
 
+  if (reviewOpportunityLink === 'checking' || reviewOpportunityLink === 'unavailable') {
+    return <PageContainer>
+      <ReviewOpportunityLinkNotice checking={reviewOpportunityLink === 'checking'} onRetry={retryOpportunity} />
+    </PageContainer>;
+  }
+
   return (
     <PageContainer density="compact">
       {/* The list is the page.
@@ -1481,6 +1493,7 @@ export function OpportunitiesPage() {
         accountAliases={accountAliases}
         accountWarningForced={accountNameConfirmed === form.accountName.trim() && Boolean(accountNameConfirmed)}
         closeOutNudge={closeOutNudge}
+        reviewOutcome={reviewOutcome}
         quotes={editingOpportunity ? getQuotesForOpportunity(quotes, editingOpportunity) : []}
         dataUserId={dataUserId}
         sampleDataActive={sampleDataActive}
@@ -3059,6 +3072,7 @@ function OpportunityPanel({
   accountAliases,
   accountWarningForced,
   closeOutNudge,
+  reviewOutcome,
   quotes,
   dataUserId,
   sampleDataActive,
@@ -3104,6 +3118,7 @@ function OpportunityPanel({
   accountWarningForced: boolean;
   /** Increments when a save was refused for want of a close-out reason. */
   closeOutNudge: number;
+  reviewOutcome: boolean;
   quotes: QuoteRecord[];
   /** Whose workspace the purchase cost below is written into. */
   dataUserId?: string;
@@ -3119,6 +3134,8 @@ function OpportunityPanel({
   // Declared before the early return below: a hook after a conditional return is
   // a different hook order on every open and close of this panel.
   const [accountFieldLeft, setAccountFieldLeft] = useState(false);
+  const [drawerParams] = useSearchParams();
+  const reviewEvidence = drawerParams.get('reviewEvidence') === '1' && drawerParams.get('opportunityId') === editingOpportunity?.id;
   const { ref: drawerRef, dialogProps } = useModalDrawer({
     onClose,
     label: mode === 'add' ? 'Add opportunity' : 'Opportunity details',
@@ -3281,11 +3298,11 @@ function OpportunityPanel({
           Five questions in the order a seller asks them, and the reason the
           drawer no longer opens on a form of twenty fields: a deal is something
           you read before it is something you edit. */}
-      {mode === 'edit' && currentOpportunity && qualifiedForm && (
+      {mode === 'edit' && currentOpportunity && editingOpportunity && qualifiedForm && (
         <DealFirstThingHead
           snapshot={buildCommercialJourneySnapshot({
             ...moneyRecords,
-            opportunity: currentOpportunity,
+            opportunity: editingOpportunity,
             quotes,
             activities: linkedActivities,
             objections,
@@ -3320,7 +3337,7 @@ function OpportunityPanel({
         <Field label="Next action date" type="date" value={form.nextActionDate} onChange={(value) => update('nextActionDate', value)} />
       </section>
       {mode === 'edit' && editingOpportunity && !isLeadStage(editingOpportunity.stage) && (
-        <details className="mt-4 rounded-lg border border-line p-3"><summary className="cursor-pointer text-sm font-semibold">Advanced commercial analysis · forecast, scenarios and obligations</summary><CommercialStatePanel key={editingOpportunity.id} opportunity={editingOpportunity} accounts={accounts} userId={dataUserId} sampleDataActive={sampleDataActive} activities={linkedActivities} /></details>
+        <details open={reviewEvidence || undefined} className="mt-4 rounded-lg border border-line p-3"><summary className="cursor-pointer text-sm font-semibold">Advanced commercial analysis · forecast, scenarios and obligations</summary><CommercialStatePanel key={editingOpportunity.id} opportunity={editingOpportunity} accounts={accounts} userId={dataUserId} sampleDataActive={sampleDataActive} activities={linkedActivities} /></details>
       )}
 
       {/* What changed. The canonical delta, scoped to this deal - an
@@ -3594,7 +3611,7 @@ function OpportunityPanel({
           {/* Only when it is not already open above. A closed deal shows its
               close-out beside the status; an active one keeps it down here with
               the rest of the analysis. */}
-          {currentOpportunity && !closingThisDeal && (
+          {currentOpportunity && !closingThisDeal && !reviewOutcome && (
             <OpportunityOutcomeRetroPanel
               opportunity={currentOpportunity}
               outcomes={getOpportunityOutcomesForOpportunity(opportunityOutcomes, currentOpportunity)}
@@ -3635,11 +3652,14 @@ function OpportunityPanel({
           reported the form as missing, twice. Scrolling them to it was not
           enough: the fix is that the demand and the answer share a viewport.
           The nudge below still runs, but now it has almost nothing to move. */}
-      {closingThisDeal && currentOpportunity && (
+      {(closingThisDeal || reviewOutcome) && currentOpportunity && (
         <OpportunityOutcomeRetroPanel
           opportunity={currentOpportunity}
-          outcomes={getOpportunityOutcomesForOpportunity(opportunityOutcomes, currentOpportunity)}
-          closing
+          outcomes={getOpportunityOutcomesForOpportunity(reviewOutcome
+            ? opportunityOutcomes.filter(outcome => outcome.opportunityId === currentOpportunity.id)
+            : opportunityOutcomes, currentOpportunity)}
+          closing={closingThisDeal}
+          reviewEvidence={reviewOutcome}
           nudge={closeOutNudge}
           stakeholders={stakeholders}
           objections={objections}
@@ -3744,7 +3764,7 @@ function DealFirstThingHead({
       {integrityNote && (
         <p className="mt-1.5 text-xs font-semibold leading-5 text-red-700">{integrityNote}</p>
       )}
-      <p className="mt-3 text-xs font-bold uppercase tracking-wide text-brand-blue">Do this first</p>
+      <p className="mt-3 text-xs font-bold uppercase tracking-wide text-brand-blue">Recorded next action</p>
       <p className="mt-1 text-sm font-bold leading-6 text-ink">
         {snapshot.nextCommitment ? commitment : 'No next action set — decide the first move and add it below.'}
       </p>
@@ -3752,6 +3772,12 @@ function DealFirstThingHead({
         <div className="rounded-lg bg-white/70 px-3 py-2">
           <p className="text-[10px] font-bold uppercase tracking-wide text-gray-400">Money</p>
           <p className="mt-0.5 text-xs font-semibold text-gray-700">{snapshot.moneyStatus || 'Not captured'}</p>
+          {snapshot.moneyReview && <>
+            {snapshot.moneyReview.suggestion && <p className="mt-1 text-xs text-gray-600">Suggested: {snapshot.moneyReview.suggestion}</p>}
+            <Link to={snapshot.moneyReview.href} className="inline-flex min-h-11 items-center text-xs font-semibold text-brand-blue underline">
+              {snapshot.moneyReview.label}
+            </Link>
+          </>}
         </div>
         <div className="rounded-lg bg-white/70 px-3 py-2">
           <p className="text-[10px] font-bold uppercase tracking-wide text-gray-400">Risk</p>
@@ -4526,6 +4552,7 @@ function OpportunityOutcomeRetroPanel({
   outcomes,
   closing = false,
   nudge = 0,
+  reviewEvidence = false,
   stakeholders = [],
   objections = [],
   onSaveOutcome,
@@ -4543,10 +4570,11 @@ function OpportunityOutcomeRetroPanel({
    * message asking for it is rendered a screen away at the foot of the drawer.
    */
   nudge?: number;
+  reviewEvidence?: boolean;
   onSaveOutcome: (draft: OpportunityOutcomeDraft) => void;
 }) {
   const [draft, setDraft] = useState<OpportunityOutcomeDraft>(() => buildOpportunityOutcomeDraft(opportunity));
-  const [open, setOpen] = useState(closing || outcomes.length === 0);
+  const [open, setOpen] = useState(!reviewEvidence && (closing || outcomes.length === 0));
   const sectionRef = useRef<HTMLElement | null>(null);
   const reasonRef = useRef<HTMLTextAreaElement | null>(null);
 
@@ -4646,11 +4674,12 @@ function OpportunityOutcomeRetroPanel({
           <p className="text-xs font-bold uppercase tracking-[0.18em] text-indigo-700">
             {closing ? `Close this deal — ${opportunity.status}` : 'Closed-loop learning'}
           </p>
-          <h3 className="mt-1 text-base font-bold text-ink">
-            {closing ? 'Say why, and this closes' : 'Record win/loss/delay retro'}
+          <h3 data-drawer-initial-focus={reviewEvidence || undefined} tabIndex={reviewEvidence ? -1 : undefined}
+            className="mt-1 text-base font-bold text-ink">
+            {reviewEvidence ? 'Outcome evidence' : closing ? 'Say why, and this closes' : 'Record win/loss/delay retro'}
           </h3>
           <p className="mt-1 text-sm leading-6 text-indigo-900/75">
-            {closing
+            {reviewEvidence ? 'Review the outcome records for this opportunity.' : closing
               ? 'This is the reason the save asked for. Fill it in and press Save outcome retro — that writes the outcome and sets the deal to closed for you.'
               : 'Mark the outcome and capture what Memoire should learn. This is not a heavy CRM close process.'}
           </p>
@@ -4771,6 +4800,7 @@ function OpportunityOutcomeRetroPanel({
         </div>
       )}
 
+      {reviewEvidence && outcomes.length === 0 && <p className="mt-3 text-sm text-muted">No outcome records available for this opportunity.</p>}
       {outcomes.length > 0 && (
         <div className="mt-4 space-y-2">
           <p className="text-xs font-bold uppercase tracking-wide text-indigo-700">Recent retros</p>
@@ -5869,16 +5899,7 @@ function buildOpportunityCommercialSummary(
 }
 
 function getQuotesForOpportunity(quotes: QuoteRecord[], opportunity: CrmLiteOpportunity) {
-  const opportunityName = normalizeText(opportunity.opportunityName);
-  const accountName = normalizeText(opportunity.accountName);
-  return quotes.filter((quote) => (
-    quote.opportunityId === opportunity.id ||
-    (
-      accountName &&
-      normalizeText(quote.accountName) === accountName &&
-      normalizeText(quote.opportunityName) === opportunityName
-    )
-  ));
+  return quotes.filter(quote => matchesOpportunityReference(opportunity, quote));
 }
 
 function buildQuoteLink(opportunity: CrmLiteOpportunity, create = false) {
