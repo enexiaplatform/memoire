@@ -1,5 +1,5 @@
 {
-  "git": {"deploymentEnabled":{"feat/atlas-receiver":false,"feat/m03-receiver":false,"codex/m03-dependency-remediation":false,"codex/m03-protected-staging":false}},
+  "git": {"deploymentEnabled":{"feat/atlas-receiver":false,"feat/m03-receiver":false,"codex/m03-dependency-remediation":false,"codex/m03-protected-staging":false,"codex/o06-ws-remediation":false}},
   "trailingSlash": false,
   "headers": [
     {
