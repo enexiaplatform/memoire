@@ -56,10 +56,13 @@ import {
   type PlanRecord,
 } from '../../utils/weeklyPlan';
 import {
+  createReviewPlanItem,
   deletePlanItem,
   loadPlanItemsForWorkspace,
   savePlanItem,
 } from '../../services/planItemStore';
+import { ReviewPlanDraftPanel } from './ReviewPlanDraftPanel';
+import { reviewPlanStatus, type ReviewPlanHandoff } from '../../utils/reviewPlanDraft';
 import {
   applyPersonalPlanEdit,
   buildCaptureEditChanges,
@@ -82,6 +85,8 @@ import { SubjectChip } from '../../components/common/SubjectChip';
 import { getWeeklyCommitmentForWeek, loadWeeklyCommitmentsForWorkspace } from '../../services/weeklyCommitmentStore';
 import { getCurrentPipelineReviewWeekId } from '../../utils/pipelineReviewHabit';
 import type { WeeklyCommitmentSnapshot } from '../../utils/weeklyCommitment';
+import { confirmExistingPlanActivity, PLAN_COMPLETION_CHANGED } from '../../services/planCompletionClient';
+import { WorkspaceScopeChangedError } from '../../services/localWorkspaceOwner';
 import { trackProductEvent } from '../../utils/productAnalytics';
 import {
   buildPlanCompletionActivity,
@@ -150,6 +155,7 @@ export function WeeklyPlanPage({
   onHeadingChange,
   focusRequest = null,
   beforeBoard = null,
+  reviewPlanDraft,
 }: {
   embedded?: boolean;
   /**
@@ -171,13 +177,18 @@ export function WeeklyPlanPage({
    * into view. The sequence number is what lets the same day be asked for
    * twice - see the comment where it is raised.
    */
-  focusRequest?: { date: string; seq: number } | null;
+  focusRequest?: { date: string; seq: number; itemId?: string; scope?: string } | null;
+  reviewPlanDraft?: ReviewPlanHandoff;
 } = {}) {
   const { user, loading: authLoading, isAuthenticated } = useAuthContext();
   // The same recommendations Today and Pipeline Defense show. The plan reads
   // them rather than recomputing, so a risk cannot say one thing on one page
   // and something else on another.
-  const { recommendations } = useCommercialThreads();
+  const commercialThreads = useCommercialThreads(Boolean(reviewPlanDraft));
+  const { recommendations } = commercialThreads;
+  const wrongFocusScope = Boolean(focusRequest?.scope && focusRequest.scope !== commercialThreads.attentionScope);
+  const focusedItemId = wrongFocusScope ? undefined : focusRequest?.itemId;
+  const lastFocusedRequest = useRef<number | null>(null);
   const promiseLedger = useCommitmentLedger();
   const [showBacklog, setShowBacklog] = useState(false);
   const [dayLimits, setDayLimits] = useState<Record<string, number>>({});
@@ -189,6 +200,9 @@ export function WeeklyPlanPage({
   const [quotes, setQuotes] = useState<QuoteRecord[]>([]);
   const [expenses, setExpenses] = useState<ExpenseRecord[]>([]);
   const [records, setRecords] = useState<PlanRecord[]>([]);
+  const focusedRecord = focusedItemId ? records.find(record =>
+    record.id === focusedItemId && !record.__deleted && !record.dismissed) : undefined;
+  const focusedDate = focusedRecord?.date ?? focusRequest?.date;
   const [supplierCommitments, setSupplierCommitments] = useState<SupplierCommitmentRecord[]>([]);
   const [commitment, setCommitment] = useState<WeeklyCommitmentSnapshot | null>(null);
   const [loading, setLoading] = useState(true);
@@ -209,6 +223,7 @@ export function WeeklyPlanPage({
   const [recordingItem, setRecordingItem] = useState<PlanItem | null>(null);
   const [recordSaving, setRecordSaving] = useState(false);
   const recordSaveInFlight = useRef(false);
+  const pendingCompletionId = useRef<string | null>(null);
   const [recordError, setRecordError] = useState('');
   const [dragItem, setDragItem] = useState<PlanItem | null>(null);
   const [dragOverDate, setDragOverDate] = useState('');
@@ -308,6 +323,15 @@ export function WeeklyPlanPage({
     brands: knownBrands,
   }), [activities, anchorDate, knownBrands, obligations, opportunities, periodType, records]);
 
+  useEffect(() => {
+    if (loading || !focusedItemId || !focusRequest || lastFocusedRequest.current === focusRequest.seq) return;
+    const row = document.getElementById('focused-plan-item');
+    if (!row) return;
+    lastFocusedRequest.current = focusRequest.seq;
+    row.focus();
+    row.scrollIntoView({ block: 'nearest' });
+  }, [board, focusedItemId, focusRequest, loading]);
+
   /**
    * Tells the surface above which days are on screen.
    *
@@ -345,9 +369,11 @@ export function WeeklyPlanPage({
   // Asked for from outside - a promise listed above the board because its day
   // is not on screen. Paging to it is what makes that row's one action true.
   useEffect(() => {
-    if (!focusRequest?.date) return;
-    setAnchorDate(planDateKeyToDate(focusRequest.date));
-  }, [focusRequest]);
+    if (!focusedDate || wrongFocusScope) return;
+    const focusDate = planDateKeyToDate(focusedDate);
+    setAnchorDate(focusDate);
+    if (focusDate.getDay() === 0 || focusDate.getDay() === 6) setShowWeekend(true);
+  }, [focusedDate, focusRequest, wrongFocusScope]);
 
   // Every account name the workspace already knows, so a typed plan item can
   // link to the entity it belongs to instead of living as loose text.
@@ -423,6 +449,7 @@ export function WeeklyPlanPage({
 
   const closeRecord = useCallback(() => {
     if (recordSaveInFlight.current) return;
+    pendingCompletionId.current = null;
     setRecordingItem(null);
     setRecordSaving(false);
     setRecordError('');
@@ -445,6 +472,7 @@ export function WeeklyPlanPage({
      */
     if (!item.done) {
       setRecordingItem(item);
+      pendingCompletionId.current = null;
       setRecordError('');
       return;
     }
@@ -459,6 +487,24 @@ export function WeeklyPlanPage({
     }
   }, [completionFor, records, sampleDataActive]);
 
+  useEffect(() => {
+    const onCompletion = (event: Event) => {
+      const outcome = (event as CustomEvent).detail;
+      if (outcome?.status === 'confirmed') {
+        const record = outcome.record as PlanRecord;
+        setRecords(current => [record, ...current.filter(row => row.id !== record.id)]);
+        if (pendingCompletionId.current === record.id && !recordSaveInFlight.current) {
+          closeRecord();
+          setBoardMessage('Task done. Linked to the existing Activity entry.');
+        }
+      } else if (outcome?.status === 'conflict') {
+        void loadPlanItemsForWorkspace(dataUserId, sampleDataActive).then(setRecords).catch(() => {});
+      }
+    };
+    window.addEventListener(PLAN_COMPLETION_CHANGED, onCompletion);
+    return () => window.removeEventListener(PLAN_COMPLETION_CHANGED, onCompletion);
+  }, [closeRecord, dataUserId, sampleDataActive]);
+
   const recordCompletion = useCallback(async (values: RecordPlanActivityValues) => {
     const item = recordingItem;
     if (!item || recordSaveInFlight.current) return;
@@ -468,17 +514,50 @@ export function WeeklyPlanPage({
     const completion = planItemDoneRecord(item, records, workspaceTag);
     if (!completion) { setRecordError('This plan item could not be found. Reopen it and try again.'); return; }
     if (existingActivity) {
+      recordSaveInFlight.current = true;
+      setRecordSaving(true);
+      setRecordError('');
       try {
-        setRecords(savePlanItem({ ...completion, doneAt: item.doneAt || completion.doneAt, completionActivityId: existingActivity.id }));
-        if (!item.done) trackProductEvent('commitment_completed');
-        const fulfilled = values.fulfillmentCommitmentId
-          ? promiseLedger.complete(values.fulfillmentCommitmentId, `${values.note.trim() || existingActivity.summary} (activity ${existingActivity.id})`) : false;
-        setBoardMessage(fulfilled
-          ? 'Task done. The existing Activity entry also records evidence for the selected promise.'
-          : 'Task done. Linked to the existing Activity entry.');
+        let applyPromise = true;
+        if (dataUserId && !sampleDataActive) {
+          const result = await confirmExistingPlanActivity(
+            dataUserId, item, completion, existingActivity.id, records.find(row => row.id === completion.id),
+          );
+          if (result.status === 'conflict') {
+            setRecordError('The Activity link could not be confirmed. Review the refreshed Plan item.');
+            return;
+          }
+          if (result.status === 'pending') {
+            pendingCompletionId.current = completion.id;
+            setRecordError(values.fulfillmentCommitmentId
+              ? 'Completion is pending. Review the selected promise separately once the Activity link is confirmed.'
+              : 'Completion saved on this device, waiting for workspace confirmation.');
+            return;
+          }
+          pendingCompletionId.current = null;
+          applyPromise = result.status === 'confirmed' && result.transitioned;
+        } else {
+          setRecords(savePlanItem({ ...completion, doneAt: item.doneAt || completion.doneAt, completionActivityId: existingActivity.id }));
+          if (!item.done) trackProductEvent('commitment_completed');
+        }
+        let promiseMessage = '';
+        if (values.fulfillmentCommitmentId) {
+          try {
+            const evidence = (values.note.trim() || existingActivity.summary) + ' (activity ' + existingActivity.id + ')';
+            const fulfilled = applyPromise && promiseLedger.complete(values.fulfillmentCommitmentId, evidence);
+            promiseMessage = fulfilled ? ' The selected promise was marked kept.' : ' Review the selected promise separately.';
+          } catch {
+            promiseMessage = ' The promise update could not be confirmed. Review it separately.';
+          }
+        }
+        setBoardMessage('Task done. Linked to the existing Activity entry.' + promiseMessage);
+        recordSaveInFlight.current = false;
         closeRecord();
-      } catch {
-        setRecordError('Could not link the Activity entry. Try again.');
+      } catch (error) {
+        if (!(error instanceof WorkspaceScopeChangedError)) setRecordError('Could not save the completion. Your input is still here.');
+      } finally {
+        recordSaveInFlight.current = false;
+        setRecordSaving(false);
       }
       return;
     }
@@ -944,6 +1023,7 @@ export function WeeklyPlanPage({
     ? displayedBoard.days.filter((day) => !day.isWeekend || day.items.length > 0)
     : displayedBoard.days;
   const today = todayDateKey();
+  const reviewPlanRecords = new Map(records.filter(record => record.reviewProposal).map(record => [record.id, record]));
 
   return (
     /* The anchor the commitment panel above scrolls to. Its "On your Plan"
@@ -951,6 +1031,23 @@ export function WeeklyPlanPage({
        on - so the one route from a promise to the place it can be ticked was a
        link that did nothing. */
     <div id={PLAN_BOARD_ANCHOR_ID} className={embedded ? 'flex flex-col gap-4' : 'mx-auto flex max-w-[1600px] flex-col gap-4 px-4 py-6 sm:px-6'}>
+      {wrongFocusScope && <p role="alert" className="text-sm text-muted">This Plan link belongs to another workspace.</p>}
+      {reviewPlanDraft && (
+        <ReviewPlanDraftPanel key={JSON.stringify([reviewPlanDraft.scope, reviewPlanDraft.proposalId])}
+          origin={reviewPlanDraft} date={focusRequest?.date || today} scope={commercialThreads.attentionScope}
+          ownerId={isAuthenticated ? dataUserId : undefined} workspaceName={commercialThreads.workspaceName}
+          proposal={commercialThreads.rankedRecommendations.find(item => item.id === reviewPlanDraft.proposalId)}
+          sources={commercialThreads.attentionSources} loading={commercialThreads.attentionLoading}
+          unavailable={commercialThreads.attentionUnavailable || Boolean(commercialThreads.attentionError)}
+          records={commercialThreads.planItems} retry={commercialThreads.retryAttention}
+          onSave={async (ownerId, record) => {
+            const next = await createReviewPlanItem(ownerId, record);
+            if (!next) return false;
+            setRecords(next);
+            trackProductEvent('commitment_created');
+            return true;
+          }} />
+      )}
       {/* The week's ranked moves, then what is already promised, then the days.
           The importers stay below the board.
 
@@ -1118,7 +1215,11 @@ export function WeeklyPlanPage({
           ? 'grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5'
           : 'grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 xl:grid-cols-7'
       }`}>
-        {visibleDays.map((day, dayIndex) => (
+        {visibleDays.map((day, dayIndex) => {
+          const dayItems = day.items.filter(item => showBacklog || !item.carriedFrom);
+          const focusIndex = dayItems.findIndex(item => item.id === focusedItemId && !item.carriedFrom);
+          const itemLimit = Math.max(dayLimits[day.date] || 12, focusIndex + 1);
+          return (
           <section
             key={day.date}
             aria-label={`${day.weekdayLabel} ${day.dayLabel}${day.isToday ? ', today' : ''}`}
@@ -1152,7 +1253,8 @@ export function WeeklyPlanPage({
             </header>
 
             <div className="flex flex-1 flex-col gap-2 p-[11px]">
-              {day.items.filter(item => showBacklog || !item.carriedFrom).slice(0, dayLimits[day.date] || 12).map((item) => {
+              {dayItems.slice(0, itemLimit).map((item) => {
+                const focused = item.id === focusedItemId && !item.carriedFrom;
                 const editable = item.kind !== 'obligation';
                 const isEditing = editingId === item.id;
                 const state = item.done ? 'done' : item.overdue ? 'late' : 'open';
@@ -1164,9 +1266,12 @@ export function WeeklyPlanPage({
                 // A finished line says whether it reached Activity, and with
                 // whom - the record is the point of finishing it.
                 const recorded = item.done ? completionFor(item) : undefined;
+                const reviewRecord = reviewPlanRecords.get(item.id);
+                const status = reviewRecord && reviewPlanStatus(reviewRecord, recorded?.id);
                 const meta = [
                   item.channel,
-                  state === 'done'
+                  status ? { planned: 'Planned from Review', reported_done: 'Reported done', verified_done: 'Done · Activity link confirmed' }[status]
+                    : state === 'done'
                     ? (recorded ? `done${recorded.stakeholderName ? ` · with ${recorded.stakeholderName}` : ' · recorded'}` : 'done · not recorded')
                     : state === 'late'
                       /* A carried promise says the day it was actually owed.
@@ -1179,6 +1284,8 @@ export function WeeklyPlanPage({
                 return (
                 <Fragment key={item.id}>
                 <div
+                  id={focused ? 'focused-plan-item' : undefined}
+                  tabIndex={focused ? -1 : undefined}
                   // Obligations can be picked up even though they will not
                   // move. Refusing the drag outright taught the operator
                   // nothing - the item simply did not respond - whereas
@@ -1191,7 +1298,7 @@ export function WeeklyPlanPage({
                     setDragItem(item);
                   }}
                   onDragEnd={() => { setDragItem(null); setDragOverDate(''); }}
-                  className={`group flex items-start gap-2 rounded-[11px] px-[11px] py-[10px] transition-transform ${chip.ground} ${
+                  className={`group flex items-start gap-2 rounded-[11px] px-[11px] py-[10px] transition-transform ${chip.ground} ${focused ? 'ring-2 ring-brand-blue' : ''} ${
                     editable && !isEditing ? 'cursor-grab active:cursor-grabbing' : ''
                   } ${dragItem?.id === item.id ? 'opacity-40' : ''}`}
                 >
@@ -1331,7 +1438,7 @@ export function WeeklyPlanPage({
                 );
               })}
 
-              {day.items.filter(item => showBacklog || !item.carriedFrom).length > (dayLimits[day.date] || 12) && <button type="button" className="p-2 text-xs font-bold text-brand-blue" onClick={() => setDayLimits(current => ({ ...current, [day.date]: (current[day.date] || 12) + 12 }))}>Show 12 more ({day.items.filter(item => showBacklog || !item.carriedFrom).length - (dayLimits[day.date] || 12)} remaining)</button>}
+              {dayItems.length > itemLimit && <button type="button" className="p-2 text-xs font-bold text-brand-blue" onClick={() => setDayLimits(current => ({ ...current, [day.date]: itemLimit + 12 }))}>Show 12 more ({dayItems.length - itemLimit} remaining)</button>}
               {composerDate === day.date ? (
                 <div className="rounded-[11px] bg-white p-2 ring-1 ring-line">
                   <div className="flex items-center gap-1">
@@ -1455,7 +1562,8 @@ export function WeeklyPlanPage({
               )}
             </div>
           </section>
-        ))}
+          );
+        })}
       </div>
 
       <PlanTagAccountsPanel
