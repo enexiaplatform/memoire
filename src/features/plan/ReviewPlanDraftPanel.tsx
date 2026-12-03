@@ -3,7 +3,7 @@ import { Link, useNavigate } from 'react-router-dom';
 import { isDemoWorkspaceActive } from '../../lib/demoMode';
 import { guardLocalWorkspaceScope } from '../../services/localWorkspaceOwner';
 import { loadPlanItems, loadPlanItemsForWorkspace } from '../../services/planItemStore';
-import { getWorkspaceSyncStatus } from '../../services/workspaceSyncStatus';
+import { getWorkspaceSyncFailureCount } from '../../services/workspaceSyncStatus';
 import type { CommercialCommitment } from '../../domain/commercialKernel/types';
 import { loadSalesWorkspaceData, type SalesWorkspaceData } from '../../services/workspaceData';
 import { formatSafeBusinessDate, isValidBusinessDate } from '../../utils/safeDate';
@@ -83,6 +83,7 @@ export function ReviewPlanDraftPanel({
     setError('');
     try {
       const assertCurrent = guardLocalWorkspaceScope(ownerId);
+      const failedBefore = getWorkspaceSyncFailureCount();
       const [hash, workspace, latestPlan] = await Promise.all([
         crypto.subtle.digest('SHA-256', new TextEncoder().encode(origin.proposalId)),
         loadSalesWorkspaceData(ownerId, { force: true, waitForCloud: true }),
@@ -91,10 +92,6 @@ export function ReviewPlanDraftPanel({
       if (!mounted.current) return;
       assertCurrent();
       if (ownerId === null && !isDemoWorkspaceActive()) return;
-      if (ownerId && getWorkspaceSyncStatus().state === 'error') {
-        setError('Could not recheck the account evidence. Reconnect and try again. Your edits are still here.');
-        return;
-      }
       const commitments = mergePlanCommitments(workspace.commitments, {
         activities: workspace.activities, planItems: latestPlan, includeSampleRecords: sampleWorkspace,
       });
@@ -105,6 +102,10 @@ export function ReviewPlanDraftPanel({
       const latestSources = indexCommercialReviewSources(workspace, threads, commitments, sampleWorkspace);
       if (commercialReviewEvidenceBasis(origin.sourceRecordIds, workspace, commitments, latestSources, sampleWorkspace) !== reviewedBasis) {
         setChangedEvidence(true);
+        return;
+      }
+      if (ownerId && getWorkspaceSyncFailureCount() !== failedBefore) {
+        setError('Could not recheck the account evidence. Reconnect and try again. Your edits are still here.');
         return;
       }
       const record = {

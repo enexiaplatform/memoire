@@ -24,7 +24,7 @@ On an approved disposable database run the master migrations in repository order
 
 Use the isolated [migration rehearsal](../../scripts/staging/rehearse-migration.mjs) and [verification harness](../../scripts/staging/ephemeral-pr01.mjs) for pre-existing rows, workspace authorization, replay and feature-flag pause/resume. A preflight-verified hosted environment and designated rollback operator are required separately for G1–G4. The beta branch is excluded in `vercel.json` and its workflow executes GitHub verification with disposable services.
 
-For application rollback, return to the prior approved application build. Disable the Plan-completion feature on the authorized rehearsal before testing rollback and preserve the browser journal. Keep the additive SQL and existing records in place. Export a workspace ZIP before reset or restore. Restore into an isolated empty browser when possible, inspect its preview, explicitly confirm, then verify the Plan item, Activity and receipts before resuming. For this local launcher, closing Chrome clears the disposable workspace. No database reversal runs as part of the launcher.
+For application rollback, return to the prior approved application build. Set `PLAN_COMPLETION_ENABLED=false` on the authorized rehearsal API before testing rollback and preserve the browser journal. Keep the additive SQL and existing records in place. Export a workspace ZIP before reset or restore. Restore into an isolated empty browser when possible, inspect its preview, explicitly confirm, then verify the Plan item, Activity and receipts before resuming. For this local launcher, closing Chrome clears the disposable workspace. No database reversal runs as part of the launcher.
 
 ## Integrity boundaries
 

@@ -86,6 +86,7 @@ async function scenario(named, surface) {
       if (req.method() === 'OPTIONS') return route.fulfill({ status: 204, headers: { 'access-control-allow-origin': '*', 'access-control-allow-methods': '*', 'access-control-allow-headers': '*' } });
       const respond = (json, status = 200) => route.fulfill({ json, status, headers: { 'access-control-allow-origin': '*', 'content-range': '0-0/*' } });
       if (path === '/auth/v1/user') return respond(user);
+      if (path.endsWith('/rpc/activate_commercial_history')) return respond(stamp);
       if (path.endsWith('/rpc/memoire_get_native_workspace_scope')) {
         if (named && fromPlan) await scopeGate;
         return respond({ data_owner_id: owner, name: 'Fixture workspace' });
