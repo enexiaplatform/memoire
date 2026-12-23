@@ -130,6 +130,47 @@ try {
       report.benchmark.push({ width, path, clicks, entries, keySubmissions, total: clicks + entries + keySubmissions, date: found[0].date });
     });
   }
+  report.quotes = [];
+  for (const width of [1440, 390]) await run(width, 'Complete', async ({page,button,nav,shot}) => {
+    await nav('Today');
+    const queue = page.getByRole('region', { name: 'Quote decisions' });
+    await queue.getByText(/Slide scanner qualification.*SCANNER-01/).waitFor();
+    const quoteLink = queue.getByRole('link', {name:'View quote'});
+    assert.equal(new URL(await quoteLink.getAttribute('href'), base).searchParams.get('quoteId'), 'SCANNER-01');
+    await queue.getByText('Draft customer message').click();
+    const message = queue.getByLabel('Customer message', {exact:true});
+    assert.match(await message.inputValue(), /SCANNER-01/);
+    await message.fill('Edited locally');
+    await queue.getByLabel('Message language').selectOption('vi');
+    assert.match(await message.inputValue(), /báo giá SCANNER-01/);
+    await queue.getByLabel('Message language').selectOption('en');
+    assert.equal(await message.inputValue(), 'Edited locally');
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1),true);
+    await shot('quote-decision');
+    const action = queue.getByRole('link', {name:'Plan quote follow-up'});
+    await action.click();
+    const draft = page.getByRole('region', {name:'Review follow-up draft'});
+    assert.match(await draft.getByLabel('Follow-up', {exact:true}).inputValue(), /SCANNER-01/);
+    await draft.getByRole('link', {name:'Cancel draft'}).click();
+    assert.equal((await plans(page)).some(row=>row.reviewProposal),false);
+    await nav('Today');
+    await action.click();
+    await button('Save to Plan',draft).click();
+    await draft.waitFor({state:'detached'});
+    const saved = (await plans(page)).filter(row=>row.reviewProposal?.proposalId==='SCANNER-01:expiring');
+    assert.equal(saved.length,1);
+    assert.equal(saved[0].linkedOpportunityId,opportunity);
+    assert.equal(saved[0].done,false);
+    await nav('Today');
+    const open = queue.getByRole('link',{name:'Open saved follow-up'});
+    await open.waitFor();
+    assert.equal(await action.count(),0);
+    assert.equal(new URL(await open.getAttribute('href'),base).searchParams.get('planItem'),saved[0].id);
+    await open.click();
+    await page.locator('#focused-plan-item').filter({hasText:'SCANNER-01'}).waitFor();
+    report.quotes.push({width, result:'PASS'});
+  });
+
   for (const width of [1440, 390]) assert.equal(new Set(report.benchmark.filter(row => row.width === width).map(row => row.date)).size, 1);
 
   await run(1440, 'Complete', async ({ page, button, nav, shot }) => {

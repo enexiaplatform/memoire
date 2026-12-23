@@ -45,13 +45,19 @@ export function resolveCommercialReviewSources(ids: readonly string[], sources?:
 /** Compare only this draft's referenced business records. The basis stays in memory. */
 export function commercialReviewEvidenceBasis(
   ids: readonly string[],
-  workspace: Pick<SalesWorkspaceData, 'opportunities' | 'quotes' | 'evidence' | 'conditions' | 'requirements' | 'dependencies' | 'timing'> | null,
+  workspace: Pick<SalesWorkspaceData, 'opportunities' | 'quotes' | 'evidence' | 'conditions' | 'requirements' | 'dependencies' | 'timing' | 'threads'> | null,
   commitments: readonly Pick<CommercialCommitment, 'id' | 'isSample' | 'commitmentText' | 'currentDueDate' | 'opportunityId' | 'status' | 'ownerLabel'>[],
   labels: ReviewSources | undefined,
   sampleWorkspace: boolean,
 ): string | undefined {
   if (!workspace || !labels || ids.some(id => typeof labels.get(id) !== 'string')) return;
-  const rows = [...workspace.opportunities, ...workspace.quotes, ...workspace.evidence,
+  // Use persisted records. Derived threads may synthesize timestamps on every read.
+  const citedThreads = workspace.threads.map(({ id, isSample, accountId, accountName, opportunityId, title,
+    objective, status, currentMoneyState, currentWaitingParty, lastActivityAt, archivedAt }) => ({
+    id, isSample, accountId, accountName, opportunityId, title, objective, status, currentMoneyState,
+    currentWaitingParty, lastActivityAt, archivedAt,
+  }));
+  const rows = [...citedThreads, ...workspace.opportunities, ...workspace.quotes, ...workspace.evidence,
     ...workspace.conditions, ...workspace.requirements, ...workspace.dependencies, ...workspace.timing,
     ...commitments.map(({ id, isSample, commitmentText, currentDueDate, opportunityId, status, ownerLabel }) =>
       ({ id, isSample, commitmentText, currentDueDate, opportunityId, status, ownerLabel }))];
