@@ -1041,14 +1041,15 @@ export function WeeklyPlanPage({
             : isDemoWorkspaceActive() ? null : undefined}
           sampleWorkspace={sampleDataActive} workspaceName={commercialThreads.workspaceName}
           proposal={commercialThreads.rankedRecommendations.find(item => item.id === reviewPlanDraft.proposalId)}
-          workspace={commercialThreads.workspace} commitments={commercialThreads.commitments}
+          workspace={commercialThreads.workspace} commitments={commercialThreads.commitments} threads={commercialThreads.threads}
           sources={commercialThreads.attentionSources} loading={commercialThreads.attentionLoading}
           unavailable={commercialThreads.attentionUnavailable || Boolean(commercialThreads.attentionError)}
           records={commercialThreads.planItems} retry={commercialThreads.retryAttention}
-          onSave={async (ownerId, record) => {
+          onSave={async (ownerId, record, guard) => {
             const next = ownerId === null
               ? (!session && isDemoWorkspaceActive() ? savePlanItem(record, { syncCloud: false }) : null)
-              : await createReviewPlanItem(ownerId, record);
+              : await createReviewPlanItem(ownerId, record, guard);
+            if (next === 'changed') return 'changed';
             if (!next) return false;
             setRecords(next);
             trackProductEvent('commitment_created');

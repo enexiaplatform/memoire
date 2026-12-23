@@ -1,5 +1,6 @@
 import { getWorkspaceBrowserStorage } from './workspaceBrowserStorage.ts';
 import { guardLocalWorkspaceScope, WorkspaceScopeChangedError } from './localWorkspaceOwner.ts';
+import type { FollowUpGuard } from '../utils/sellerFollowUp.ts';
 import type { PlanRecord } from '../utils/weeklyPlan';
 import { readReviewPlanOrigin } from '../utils/reviewPlanDraft.ts';
 import {
@@ -89,15 +90,27 @@ export function savePlanItem(record: PlanRecord, options: { syncCloud?: boolean 
 }
 
 /** Confirm the explicit creation through the existing owner-scoped Plan table. */
-export async function createReviewPlanItem(ownerId: string, record: PlanRecord): Promise<PlanRecord[] | null> {
+export async function createReviewPlanItem(ownerId: string, record: PlanRecord, guard: FollowUpGuard): Promise<PlanRecord[] | null | 'changed'> {
   const assertCurrent = guardLocalWorkspaceScope(ownerId);
   if (!supabaseClient || !record.reviewProposal || record.done || record.isSample) throw new Error('Review draft cannot be saved.');
-  const { data, error } = await supabaseClient.from('plan_items').upsert({
-    user_id: ownerId, id: record.id, payload: record, created_at: record.createdAt, updated_at: record.updatedAt,
-  }, { onConflict: 'user_id,id', ignoreDuplicates: true }).select('id').maybeSingle();
-  assertCurrent();
-  if (error) throw new Error('The Plan write could not be confirmed.');
-  if (data?.id !== record.id) return null;
+  if (guard) {
+    const { data, error } = await supabaseClient.rpc('memoire_create_review_follow_up', {
+      p_owner: ownerId, p_item: record, p_guard: guard,
+    });
+    assertCurrent();
+    // Do not retry an uncertain or rejected guarded write through the generic insert.
+    if (error) throw new Error('The guarded Plan write could not be confirmed.');
+    if (data === 'changed') return 'changed';
+    if (data === 'duplicate') return null;
+    if (data !== 'created') throw new Error('Unknown review write result.');
+  } else {
+    const { data, error } = await supabaseClient.from('plan_items').upsert({
+      user_id: ownerId, id: record.id, payload: record, created_at: record.createdAt, updated_at: record.updatedAt,
+    }, { onConflict: 'user_id,id', ignoreDuplicates: true }).select('id').maybeSingle();
+    assertCurrent();
+    if (error) throw new Error('The Plan write could not be confirmed.');
+    if (data?.id !== record.id) return null;
+  }
   const existing = loadPlanItems();
   if (existing.some(item => item.id === record.id)) return existing;
   // The cloud write has already committed. A local cache failure cannot undo it.

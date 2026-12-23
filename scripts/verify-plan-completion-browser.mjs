@@ -21,7 +21,7 @@ const day = stamp.slice(0, 10);
 const user = { id: login, aud: 'authenticated', role: 'authenticated', email: 'fixture@example.test', created_at: '2026-01-01T00:00:00Z', app_metadata: { provider: 'email' }, user_metadata: {} };
 const session = { user, access_token: 'fixture-token', refresh_token: 'fixture-refresh', expires_at: Math.floor(Date.now() / 1000) + 3600, expires_in: 3600, token_type: 'bearer' };
 
-async function scenario(named, surface) {
+async function scenario(named, surface, guardOnly = false) {
   const fromPlan = surface === "Plan";
   const fromReview = surface === 'Review';
   const context = await browser.newContext({ viewport: { width: 1440, height: 1000 }, timezoneId: 'UTC' });
@@ -65,6 +65,8 @@ async function scenario(named, surface) {
     let legacyFailure;
     let includeExactReviewRow = false;
     let reviewStatusReads = 0;
+    let storedThread;
+    let guardedWrites = 0;
     let duplicate;
     let hideActivities = false;
     let completed = null;
@@ -92,6 +94,18 @@ async function scenario(named, surface) {
         return respond({ data_owner_id: owner, name: 'Fixture workspace' });
       }
       if (path.endsWith('/rpc/memoire_active_data_owner')) return respond(owner);
+      if (path.endsWith('/commercial_threads') && storedThread) return respond([storedThread]);
+      if (path.endsWith('/rpc/memoire_create_review_follow_up')) {
+        assert.equal(req.method(), 'POST');
+        const { p_owner, p_guard, p_item } = req.postDataJSON();
+        assert.equal(p_owner, login);
+        assert.equal(p_guard.id, storedThread.id);
+        assert.equal(p_guard.status, 'active');
+        assert.equal(p_item.done, false);
+        guardedWrites++;
+        // A second writer commits after the last read but before this insert.
+        return respond('changed');
+      }
       if (path.endsWith('/rpc/memoire_review_plan_status')) {
         assert.equal(req.method(), 'GET');
         reviewStatusReads++;
@@ -228,6 +242,31 @@ async function scenario(named, surface) {
         return action;
       };
       await page.setViewportSize({ width: 390, height: 844 });
+      if (guardOnly) {
+        storedThread = {
+          id: randomUUID(), user_id: login, account_name: 'Fixture account', title: 'Fixture account',
+          status: 'active', current_money_state: 'none', current_waiting_party: 'customer',
+          source_type: 'manual', last_activity_at: stamp, created_at: stamp, updated_at: stamp,
+        };
+        for (const edit of ['completed','reassigned','at-insert']) {
+          storedThread.status = 'active';
+          storedThread.current_waiting_party = 'customer';
+          storedThread.updated_at = new Date(Date.parse(storedThread.updated_at) + 1000).toISOString();
+          const editAction = await loadReview();
+          await editAction.press('Enter');
+          await followUp.fill('Keep this text on conflict');
+          if (edit === 'completed') storedThread.status = 'completed';
+          if (edit === 'reassigned') storedThread.current_waiting_party = 'internal';
+          if (edit !== 'at-insert') storedThread.updated_at = new Date(Date.parse(storedThread.updated_at) + 1000).toISOString();
+          await save.click();
+          await draft.getByRole('alert').filter({ hasText: 'source evidence changed' }).waitFor();
+          assert.equal(await draft.getByLabel('Your unsaved wording').inputValue(),'Keep this text on conflict');
+          assert.equal(reviewWrites.length, 0);
+          assert.equal(guardedWrites,edit === 'at-insert' ? 1 : 0);
+        }
+        assert.deepEqual(errors, []);
+        return;
+      }
       const action = await loadReview();
       await action.press('Enter');
       await followUp.waitFor();
@@ -763,6 +802,7 @@ try {
       await scenario(named, "Plan");
       await scenario(named, "Capture");
     }
+    await scenario(false, 'Review', true);
     await scenario(false, 'Review');
   }
 } finally {

@@ -96,6 +96,8 @@ import { MicroPill, Panel } from '../../components/ui/daylight';
 import { darkPillClass, delay, ghostPillClass, tintSurface, type DaylightTone } from '../../components/ui/daylightStyles';
 import { CommercialRiskPanel } from '../threads/CommercialRiskPanel';
 import { ThreadQuickLook } from '../threads/ThreadQuickLook';
+import { QuoteDecisionQueue } from './QuoteDecisionQueue';
+import { selectQuoteFollowUps } from '../../utils/sellerFollowUp';
 import { readReviewPlanOrigin, type ReviewPlanHandoff } from '../../utils/reviewPlanDraft';
 import { useCommercialThreads } from '../threads/useCommercialThreads';
 import { buildBusinessCockpit, nudgeEntityHref } from '../../utils/businessCockpit';
@@ -517,12 +519,17 @@ export function TodayPage({ variant = 'today' }: { variant?: 'today' | 'referenc
   const { threads: commercialThreads, rankedRecommendations: kernelRecommendations, attentionError, attentionLoading,
     attentionUnavailable, attentionRetrying, retryAttention, attentionScope, attentionSources, workspaceName, workspace: kernelWorkspace,
     planItems: kernelPlanItems } = useCommercialThreads();
+  const canPlan = !authLoading && ((!sampleDataActive && session && dataOwnerForLogin(session.user.id) === user?.id)
+    || (!session && isDemoWorkspaceActive()));
+  const quoteFollowUps = canPlan && !attentionLoading && !attentionError && !attentionUnavailable && kernelWorkspace && attentionSources
+    ? selectQuoteFollowUps(kernelRecommendations, kernelWorkspace, kernelPlanItems, attentionSources, sampleDataActive)
+    : [];
   const verifiedFollowUp = !attentionLoading && !attentionError && !attentionUnavailable
     ? kernelRecommendations.find(item => item.verifiedPrerequisiteId && !kernelPlanItems.some(row => row.reviewProposal?.proposalId === item.id))
     : undefined;
 
   const followUpOrigin = verifiedFollowUp && verifiedFollowUp.opportunityId
-    && !authLoading && ((!sampleDataActive && session && dataOwnerForLogin(session.user.id) === user?.id) || (!session && isDemoWorkspaceActive()))
+    && canPlan
     && readReviewPlanOrigin({ proposalId: verifiedFollowUp.id, sourceRecordIds: verifiedFollowUp.sourceRecordIds });
   const followUpDraft = followUpOrigin && followUpOrigin.sourceRecordIds.every(id => typeof attentionSources?.get(id) === 'string')
     ? { ...followUpOrigin, scope: attentionScope } : undefined;
@@ -1068,6 +1075,7 @@ export function TodayPage({ variant = 'today' }: { variant?: 'today' | 'referenc
               <div className="grid grid-cols-1 gap-[18px] xl:grid-cols-[minmax(0,1.62fr)_minmax(0,1fr)] xl:items-start">
                 <div className="flex min-w-0 flex-col gap-[18px]">
                   <TodayTopThreeActions actions={todayCenter.topActions} dealCount={pipelinePicture.dealCount} verifiedFollowUp={verifiedFollowUp} followUpDraft={followUpDraft} />
+                  <QuoteDecisionQueue key={attentionScope} items={quoteFollowUps} scope={attentionScope} />
                   {/* Lead exceptions compete for the three moves on rank, and on a
                       busy book overdue money rightly wins. They are not allowed to
                       vanish for that: whatever did not make the three is named

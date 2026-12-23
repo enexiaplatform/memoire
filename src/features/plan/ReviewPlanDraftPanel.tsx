@@ -6,11 +6,12 @@ import { loadPlanItems, loadPlanItemsForWorkspace } from '../../services/planIte
 import { getWorkspaceSyncFailureCount } from '../../services/workspaceSyncStatus';
 import type { CommercialCommitment } from '../../domain/commercialKernel/types';
 import { loadSalesWorkspaceData, type SalesWorkspaceData } from '../../services/workspaceData';
-import { formatSafeBusinessDate, isValidBusinessDate } from '../../utils/safeDate';
+import { formatSafeBusinessDate, isValidBusinessDate, todayDateKey } from '../../utils/safeDate';
 import { matchingReviewPlanItem, type ReviewPlanHandoff } from '../../utils/reviewPlanDraft';
 import { createPersonalPlanRecord, splitBracketTag, type PlanRecord } from '../../utils/weeklyPlan';
 import type { RankedRecommendation } from '../../domain/commercialKernel/rankRecommendations';
-import { resolveCommercialThreads } from '../../domain/commercialKernel/deriveThreads';
+import { followUpGuard, quoteAction, quoteForFollowUp, threadSnapshot, type FollowUpGuard } from '../../utils/sellerFollowUp';
+import { resolveCommercialThreads, type ResolvedThread } from '../../domain/commercialKernel/deriveThreads';
 import { mergePlanCommitments } from '../../domain/commercialKernel/derivePlanCommitments';
 import { commercialReviewEvidenceBasis, indexCommercialReviewSources } from '../threads/commercialReviewSources';
 
@@ -18,7 +19,7 @@ const review = '/app/reviews';
 const plan = (date: string) => `/app/timeline?view=upcoming&date=${encodeURIComponent(date)}`;
 
 export function ReviewPlanDraftPanel({
-  origin, date, scope, ownerId, sampleWorkspace, workspaceName, proposal, workspace, commitments, sources, loading, unavailable, records, onSave, retry,
+  origin, date, scope, ownerId, sampleWorkspace, workspaceName, proposal, workspace, commitments, threads: currentThreads, sources, loading, unavailable, records, onSave, retry,
 }: {
   origin: ReviewPlanHandoff;
   date: string;
@@ -33,7 +34,8 @@ export function ReviewPlanDraftPanel({
   loading: boolean;
   unavailable: boolean;
   records: readonly PlanRecord[];
-  onSave: (ownerId: string | null, record: PlanRecord) => Promise<boolean>;
+  threads: readonly ResolvedThread[];
+  onSave: (ownerId: string | null, record: PlanRecord, guard: FollowUpGuard) => Promise<boolean | 'changed'>;
   retry: () => void;
 }) {
   const navigate = useNavigate();
@@ -41,10 +43,12 @@ export function ReviewPlanDraftPanel({
   const citations = origin.sourceRecordIds.map(id => sources?.get(id));
   const deal = workspace?.opportunities.find(item => item.id === proposal?.opportunityId);
   const eligible = Boolean(proposal?.accountName && (proposal.threadId || proposal.opportunityId || proposal.commitmentId));
-  const stale = !eligible || citations.some(label => typeof label !== 'string')
+  const quote = proposal && workspace ? quoteForFollowUp(proposal, workspace, sampleWorkspace)?.quote : undefined;
+  const stale = (proposal?.reasonCode === 'QUOTE_EXPIRING' && !quote) || !eligible || citations.some(label => typeof label !== 'string')
     || proposal?.sourceRecordIds.some(id => !origin.sourceRecordIds.includes(id))
     || origin.sourceRecordIds.some(id => !proposal?.sourceRecordIds.includes(id));
-  const basis = commercialReviewEvidenceBasis(origin.sourceRecordIds, workspace, commitments, sources, sampleWorkspace);
+  const evidence = commercialReviewEvidenceBasis(origin.sourceRecordIds, workspace, commitments, sources, sampleWorkspace);
+  const basis = evidence && JSON.stringify([evidence, threadSnapshot(origin.sourceRecordIds, currentThreads)]);
   const [reviewedBasis, setReviewedBasis] = useState<string>();
   useEffect(() => {
     if (basis && !wrongScope && !loading && !unavailable && !stale) setReviewedBasis(current => current ?? basis);
@@ -62,7 +66,7 @@ export function ReviewPlanDraftPanel({
     return () => { mounted.current = false; };
   }, []);
 
-  const proposedLabel = proposal?.verifiedPrerequisiteId && proposal.question
+  const proposedLabel = quote ? quoteAction(quote, todayDateKey()) : proposal?.verifiedPrerequisiteId && proposal.question
     ? proposal.question
     : proposal?.candidateAction || proposal?.recommendedAction || '';
   const label = editedLabel ?? (eligible ? proposedLabel : '');
@@ -100,7 +104,9 @@ export function ReviewPlanDraftPanel({
         activities: workspace.activities, quotes: workspace.quotes, commitments,
       });
       const latestSources = indexCommercialReviewSources(workspace, threads, commitments, sampleWorkspace);
-      if (commercialReviewEvidenceBasis(origin.sourceRecordIds, workspace, commitments, latestSources, sampleWorkspace) !== reviewedBasis) {
+      const latestEvidence = commercialReviewEvidenceBasis(origin.sourceRecordIds, workspace, commitments, latestSources, sampleWorkspace);
+      if (!latestEvidence || JSON.stringify([latestEvidence, threadSnapshot(origin.sourceRecordIds, threads)]) !== reviewedBasis
+          || (quote && (!proposal || !quoteForFollowUp(proposal, workspace, sampleWorkspace)))) {
         setChangedEvidence(true);
         return;
       }
@@ -117,9 +123,13 @@ export function ReviewPlanDraftPanel({
         setError('A matching Plan item appeared. Open Plan to review it before saving.');
         return;
       }
-      const saved = await onSave(ownerId, record);
+      const saved = await onSave(ownerId, record, followUpGuard(origin.sourceRecordIds, workspace));
       if (!mounted.current) return;
       assertCurrent();
+      if (saved === 'changed') {
+        setChangedEvidence(true);
+        return;
+      }
       if (!saved) {
         setError('This proposal already has a Plan item. Open Plan to review the saved item.');
         return;
@@ -150,6 +160,7 @@ export function ReviewPlanDraftPanel({
           <form onSubmit={event => { event.preventDefault(); void save(); }} className="space-y-3">
             <p className="text-sm text-muted">{workspaceName} · Proposed{ownerId === null ? ' · This browser only' : ''}</p>
             <p className="text-sm">{proposal?.accountName}{deal && <> · {deal.opportunityName}</>}</p>
+            {quote && <p className="break-words text-sm text-ink">Quote {quote.quoteId} · {quote.validUntil < todayDateKey() ? 'Expired' : 'Valid through'} {formatSafeBusinessDate(quote.validUntil)}</p>}
             <label className="block text-sm font-semibold">Follow-up
               <input autoFocus className="mt-1 block min-h-11 w-full rounded-lg border border-line px-3"
                 value={label} maxLength={500} disabled={saving} onChange={event => setEditedLabel(event.target.value)} required />
