@@ -1,3 +1,4 @@
+import { checkAtlasReference } from './verify-atlas-reference-browser.mjs';
 import { checkSwitcher } from './enexia-browser.mjs';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
@@ -238,6 +239,11 @@ async function scenario(named, surface, guardOnly = false) {
     page.setDefaultTimeout(15_000);
     const errors = [];
     page.on('pageerror', error => errors.push(error.message));
+    if (surface === 'Atlas') {
+      await checkAtlasReference(page, base, named);
+      assert.deepEqual(errors, []);
+      return;
+    }
     if (fromReview) {
       const draft = page.getByRole('region', { name: 'Review follow-up draft' });
       const followUp = draft.getByRole('textbox', { name: 'Follow-up' });
@@ -895,6 +901,8 @@ try {
   base = server.resolvedUrls.local[0].replace(/\/$/, '');
   browser = await chromium.launch(process.argv.includes('--system-chrome') ? { channel: 'chrome' } : {});
   await checkEnexiaLogin();
+  await scenario(false, 'Atlas');
+  await scenario(true, 'Atlas');
   for (let iteration = 0; iteration < repeat; iteration++) {
     for (const named of [false, true]) {
       await scenario(named, "Plan");

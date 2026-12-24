@@ -32,7 +32,7 @@ export async function membership(issuer, apiKey, session, fetchImpl) {
     && rows[0].role.trim().length > 0;
 }
 
-function configured(env, identityFactory, fetchImpl) {
+export function configuredEnexia(env, identityFactory = createIdentity, fetchImpl = fetch) {
   if (env.ENEXIA_SSO_ENABLED !== 'true' || env.VERCEL_ENV !== 'preview') return null;
   const origin = stagingOrigin(env.ENEXIA_APP_ORIGIN);
   if (env.MEMOIRE_STAGING_APP_ORIGIN && env.MEMOIRE_STAGING_APP_ORIGIN !== origin) return null;
@@ -59,7 +59,7 @@ export function createEnexiaHandler({
     if (!directory && resource !== 'enexia-start' && resource !== 'enexia-exchange') return fail(404);
     if (req.method !== (directory ? 'GET' : 'POST')) return fail(405);
     try {
-      const settings = configured(env, identityFactory, fetchImpl);
+      const settings = configuredEnexia(env, identityFactory, fetchImpl);
       if (!settings) return directory ? res.status(200).json({ organizations: [] }) : fail(404);
       const { origin, issuer, apiKey, identity } = settings;
       if (req.headers.host !== new URL(origin).host ||
