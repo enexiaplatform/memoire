@@ -35,16 +35,50 @@ export function threadSnapshot(ids: readonly string[], threads: readonly Resolve
   ]).sort(([a], [b]) => String(a).localeCompare(String(b))));
 }
 
+// Keep ambiguous identifiers out of both the queue and the Plan editor.
+function uniqueBy<T extends Source>(rows: readonly T[], sample: boolean, key: (row: T) => string | undefined) {
+  const index = new Map<string, T | null>();
+  for (const row of rows) {
+    const id = key(row);
+    if (id && visible(row, sample)) index.set(id, index.has(id) ? null : row);
+  }
+  return index;
+}
+
+function quoteIndex(book: Book, sample: boolean) {
+  return {
+    quotes: uniqueBy(book.quotes, sample, row => row.id),
+    deals: uniqueBy(book.opportunities, sample, row => row.id),
+  };
+}
+
 export function quoteForFollowUp(item: RankedRecommendation, book: Book, sample: boolean) {
+  return matchQuote(item, quoteIndex(book, sample));
+}
+
+function matchQuote(item: RankedRecommendation, index: ReturnType<typeof quoteIndex>) {
   if (item.reasonCode !== 'QUOTE_EXPIRING' || item.sourceRecordIds.length !== 1 || !item.opportunityId) return;
   const [id] = item.sourceRecordIds;
-  const quote = book.quotes.find(row => row.id === id && visible(row, sample));
-  if (!quote || quote.opportunityId !== item.opportunityId || item.accountName !== quote.accountName
+  if (item.id !== id + ':expiring') return;
+  return resolveQuote(id, item.opportunityId, item.accountName, index);
+}
+
+function resolveQuote(id: string, dealId: string, account: string, index: ReturnType<typeof quoteIndex>) {
+  const quote = index.quotes.get(id);
+  if (!quote || !dealId || !account?.trim() || quote.opportunityId !== dealId || account !== quote.accountName
     || !quote.quoteId?.trim() || !isValidBusinessDate(quote.validUntil)
     || (quote.status !== 'Sent' && quote.status !== 'Revised')) return;
-  const deal = book.opportunities.find(row => row.id === item.opportunityId && visible(row, sample));
+  const deal = index.deals.get(dealId);
   if (!deal || deal.status !== 'Active' || deal.accountName !== quote.accountName) return;
   return {quote, deal};
+}
+
+export function quoteForSavedPlan(plan: PlanRecord, book: Book, sample: boolean) {
+  const origin = plan.reviewProposal;
+  if (plan.done || plan.dismissed || !visible(plan, sample) || !origin || origin.sourceRecordIds.length !== 1) return;
+  const [id] = origin.sourceRecordIds;
+  if (origin.proposalId !== id + ':expiring' || !plan.linkedOpportunityId || !plan.linkedAccountName) return;
+  return resolveQuote(id, plan.linkedOpportunityId, plan.linkedAccountName, quoteIndex(book, sample))?.quote;
 }
 
 export function selectQuoteFollowUps(
@@ -52,14 +86,18 @@ export function selectQuoteFollowUps(
   sources: ReadonlyMap<string, string | null>, sample: boolean,
 ) {
   const seen = new Set<string>();
+  const index = quoteIndex(book, sample);
+  const byProposal = uniqueBy(plans, sample, row => row.reviewProposal?.proposalId);
   return ranked.flatMap(item => {
     if (item.reasonCode !== 'QUOTE_EXPIRING' || seen.has(item.id)) return [];
-    const context = quoteForFollowUp(item, book, sample);
+    const context = matchQuote(item, index);
     const origin = readReviewPlanOrigin({ proposalId: item.id, sourceRecordIds: item.sourceRecordIds });
     if (!context || !origin || typeof sources.get(context.quote.id) !== 'string') return [];
-    const planned = plans.find(row => visible(row, sample) && row.reviewProposal?.proposalId === item.id);
+    const planned = byProposal.get(item.id);
+    if (planned === null) return [];
     if (planned && (planned.done || planned.dismissed || planned.linkedOpportunityId !== item.opportunityId
-      || !planned.reviewProposal?.sourceRecordIds.includes(context.quote.id))) return [];
+      || (planned.linkedAccountName && planned.linkedAccountName !== context.quote.accountName)
+      || planned.reviewProposal?.sourceRecordIds.length !== 1 || planned.reviewProposal.sourceRecordIds[0] !== context.quote.id)) return [];
     seen.add(item.id);
     return [{...context, origin, planned}];
   });

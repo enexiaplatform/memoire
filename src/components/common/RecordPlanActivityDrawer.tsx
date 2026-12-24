@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { Building2, NotebookPen, UserPlus, Users } from 'lucide-react';
+import { BriefcaseBusiness, Building2, NotebookPen, UserPlus, Users } from 'lucide-react';
 import type { CrmLiteOpportunity } from '../../services/opportunityStore';
 import type { SalesActivityRecord } from '../../services/salesActivityStore';
 import type { PlanItem } from '../../utils/weeklyPlan';
@@ -12,12 +12,13 @@ import {
 } from '../../utils/activityChannel';
 import {
   peopleForPlanAccount,
-  planCompletionActivityDate,
   planCompletionNeedsPerson,
   planCompletionProblems,
   planItemAccountName,
+  planItemOpportunity,
   type PlanCompletionPerson,
 } from '../../utils/planCompletionLog';
+import { planCaptureDateProblem } from '../../utils/planActivityCapture';
 import { formatSafeBusinessDate, todayDateKey } from '../../utils/safeDate';
 import { RecordDrawer } from '../ui/RecordDrawer';
 import { Monogram } from '../ui/daylight';
@@ -36,6 +37,14 @@ export type RecordPlanActivityValues = {
 };
 
 const NEW_PERSON = '__new__';
+
+function activityCaption(activity: SalesActivityRecord) {
+  return [
+    formatSafeBusinessDate(activity.activityDate), activity.activityChannel,
+    activity.stakeholderName || activity.contactName,
+    activity.linkedOpportunityName || activity.opportunityName,
+  ].filter(Boolean).join(' · ');
+}
 
 /**
  * Finishing a plan item, as the record of what happened.
@@ -58,6 +67,10 @@ export function RecordPlanActivityDrawer({
   promises = [],
   existingActivity,
   captureOptions = [],
+  activityDate,
+  onDateChange,
+  quoteReference,
+  blockedReason,
 }: {
   item: PlanItem;
   opportunities: CrmLiteOpportunity[];
@@ -70,8 +83,13 @@ export function RecordPlanActivityDrawer({
   promises?: { id: string; label: string }[];
   existingActivity?: SalesActivityRecord;
   captureOptions?: SalesActivityRecord[];
+  activityDate: string;
+  onDateChange: (date: string) => void;
+  quoteReference?: string;
+  blockedReason?: string;
 }) {
   const accountName = planItemAccountName(item, opportunities);
+  const opportunity = planItemOpportunity(item, opportunities);
   const candidates = useMemo(
     () => peopleForPlanAccount(people, accountName, item.contactName || ''),
     [accountName, item.contactName, people],
@@ -92,7 +110,7 @@ export function RecordPlanActivityDrawer({
   ));
   const [newRoleTitle, setNewRoleTitle] = useState('');
 
-  const activityDate = planCompletionActivityDate(item, todayDateKey());
+  const today = todayDateKey();
   const needsPerson = planCompletionNeedsPerson(item, opportunities, channel);
   const dayOff = isOutOfOfficeChannel(channel);
   const chosen = choice === NEW_PERSON ? null : candidates.find((person) => person.name === choice) || null;
@@ -101,11 +119,16 @@ export function RecordPlanActivityDrawer({
     : choice === NEW_PERSON
       ? (newName.trim() ? { name: newName.trim(), roleTitle: newRoleTitle.trim() } : null)
       : chosen ? { name: chosen.name, roleTitle: chosen.roleTitle } : null;
-  const problems = activityToLink ? [] : planCompletionProblems({ item, note, channel, person, opportunities, activityDate: item.date });
+  const missingSelection = Boolean(selectedActivityId && !activityToLink);
+  const problems = activityToLink ? [] : missingSelection ? ['Choose an available Activity entry.'] : [
+    planCaptureDateProblem(activityDate, today),
+    ...planCompletionProblems({ item, note, channel, person, opportunities, activityDate }),
+  ].filter(Boolean);
 
   const save = () => {
-    if (problems.length > 0 || saving) return;
-    onSave({ existingActivityId: activityToLink?.id, note: note.trim(), channel, person, personIsNew: needsPerson && choice === NEW_PERSON, fulfillmentCommitmentId });
+    if (blockedReason || problems.length > 0 || saving) return;
+    onSave({ existingActivityId: activityToLink?.id, note: activityToLink ? '' : note.trim(), channel, person,
+      personIsNew: needsPerson && choice === NEW_PERSON, fulfillmentCommitmentId });
   };
 
   return (
@@ -116,7 +139,7 @@ export function RecordPlanActivityDrawer({
       onClose={onClose}
       meta={(
         <p className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted">
-          <span>{formatSafeBusinessDate(item.date)}</span>
+          <span>Planned for {formatSafeBusinessDate(item.date)}</span>
           {accountName && !dayOff && (
             <>
               <span aria-hidden="true">·</span>
@@ -125,45 +148,66 @@ export function RecordPlanActivityDrawer({
               </span>
             </>
           )}
+          {opportunity && !dayOff && (
+            <span className="flex w-full items-center gap-1 font-semibold text-tint-neutral-ink">
+              <BriefcaseBusiness className="h-3.5 w-3.5 shrink-0" />
+              {opportunity.opportunityName}{quoteReference && ` · Quote ${quoteReference}`}
+            </span>
+          )}
         </p>
       )}
       footer={(
         <>
-          <button type="button" onClick={save} disabled={problems.length > 0 || saving} className={primaryPillClass}>
+          <button type="button" onClick={save} disabled={Boolean(blockedReason) || problems.length > 0 || saving} className={primaryPillClass}>
             <NotebookPen className="h-4 w-4" />
             {saving ? 'Saving…' : activityToLink ? 'Link and mark done' : 'Capture and mark done'}
           </button>
           <button type="button" onClick={onClose} disabled={saving} className={ghostPillClass}>Not now</button>
-          {problems.length > 0 && (
+          {!blockedReason && problems.length > 0 && (
             <p className="w-full text-xs text-muted">Still needed: {problems.join(' ')}</p>
           )}
-          {error && <p role="alert" className="w-full text-xs font-semibold text-tint-red-solid">{error}</p>}
+          {(blockedReason || error) && <p role="alert" className="w-full text-xs font-semibold text-tint-red-solid">{blockedReason || error}</p>}
         </>
       )}
     >
-      {!existingActivity && captureOptions.length > 0 && (
+      {!existingActivity && (
+        <label className="block text-sm font-semibold">
+          Activity date
+          <input type="date" value={activityDate} max={today} disabled={saving}
+            onChange={event => { setSelectedActivityId(''); onDateChange(event.target.value); }}
+            className="mt-1 block w-full rounded-xl border border-line bg-white p-2 text-sm text-ink" />
+        </label>
+      )}
+      {!existingActivity && (captureOptions.length > 0 || missingSelection) && (
         <label className="mb-4 block text-sm font-semibold">
           Activity entry
-          <select value={selectedActivityId} onChange={(event) => setSelectedActivityId(event.target.value)} className="mt-1 block w-full rounded-xl border border-line p-2">
+          <select aria-label="Activity entry" value={selectedActivityId} disabled={saving}
+            onChange={(event) => setSelectedActivityId(event.target.value)} className="mt-1 block w-full rounded-xl border border-line p-2">
+            {missingSelection && <option value={selectedActivityId} disabled>Activity unavailable</option>}
             <option value="">Capture a new activity</option>
             {captureOptions.map((activity) => (
               <option key={activity.id} value={activity.id}>
-                {[activity.stakeholderName || activity.contactName, (activity.summary || activity.rawNote).slice(0, 130)].filter(Boolean).join(' · ')}
+                {activityCaption(activity)} · {(activity.summary || activity.rawNote || '').slice(0, 130)}
               </option>
             ))}
           </select>
+          {!activityToLink && !missingSelection && <span className="mt-1 block text-xs font-normal text-muted">
+            Already recorded this work? Select an entry above to reuse it.
+          </span>}
         </label>
       )}
-      {activityToLink ? (
-        <p className="rounded-xl bg-canvas p-3 text-sm text-ink">
-          {activityToLink.summary || activityToLink.rawNote}
-        </p>
-      ) : <div className="space-y-3">
       {promises.length > 0 && <label className="mb-4 block text-sm font-semibold">Also fulfill a commercial promise
         <select aria-label="Promise to fulfill" value={fulfillmentCommitmentId} onChange={event => setFulfillmentCommitmentId(event.target.value)} className="mt-1 block w-full rounded-xl border border-line p-2">
           <option value="">Leave promises open</option>{promises.map(promise => <option key={promise.id} value={promise.id}>{promise.label}</option>)}
-        </select><span className="mt-1 block text-xs font-normal text-muted">Your account of what happened below will be recorded as completion evidence.</span>
+        </select><span className="mt-1 block text-xs font-normal text-muted">The saved Activity will be used as completion evidence.</span>
       </label>}
+      {activityToLink ? (
+        <div className="space-y-1.5 rounded-xl bg-canvas p-3 text-sm text-ink">
+          <p className="text-xs font-semibold text-tint-neutral-ink">{activityCaption(activityToLink)}</p>
+          <p className="whitespace-pre-wrap break-words">{activityToLink.summary || activityToLink.rawNote}</p>
+          <p className="text-xs text-muted">Linking keeps this entry and creates no new Activity.</p>
+        </div>
+      ) : !missingSelection && <div className="space-y-3">
       <label className="block">
         <span className="text-[10.5px] font-bold uppercase tracking-[0.14em] text-muted">How it happened</span>
         <select
@@ -172,7 +216,7 @@ export function RecordPlanActivityDrawer({
           className="mt-1.5 w-full rounded-xl border border-line bg-white px-3 py-2 text-sm font-semibold text-ink outline-none focus:border-brand-blue focus:ring-2 focus:ring-brand-blue/15"
         >
           <option value="">Not stated</option>
-          {ACTIVITY_CHANNELS.map((spec) => (
+          {ACTIVITY_CHANNELS.filter(spec => !quoteReference || spec.working).map((spec) => (
             <option key={spec.channel} value={spec.channel}>{spec.channel}</option>
           ))}
         </select>
@@ -271,9 +315,7 @@ export function RecordPlanActivityDrawer({
 
       {needsPerson && (
         <p className="text-xs leading-5 text-muted">
-          Saved as a touch on {accountName}{person ? ` with ${person.name}` : ''}, dated {formatSafeBusinessDate(activityDate)}
-          {activityDate === item.date ? ' - the day it sat on the plan' : ' - today, because it was finished ahead of its day'}
-          {' '}- so the going-silent watch and the stakeholder&apos;s last interaction both move.
+          This will record a touch on {accountName}{person ? ` with ${person.name}` : ''} dated {formatSafeBusinessDate(activityDate)}.
         </p>
       )}
       {channel==='Desk work'&&accountName&&<p className="text-xs leading-5 text-muted">Preparation is recorded on {accountName}&apos;s history. It does not count as a customer touch or update any person&apos;s last interaction.</p>}

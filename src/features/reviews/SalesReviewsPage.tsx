@@ -110,6 +110,13 @@ export function SalesReviewsPage() {
   const [searchParams, setSearchParams] = useSearchParams();
   const location = useLocation();
   const nextActions = useRef<HTMLDetailsElement>(null);
+  const followUpHeading = useRef<HTMLHeadingElement>(null);
+  const showNextActions = (target?: HTMLElement | null) => {
+    const section = nextActions.current;
+    if (!section) return;
+    section.open = true;
+    (target ?? section.querySelector('summary'))?.focus();
+  };
   const rawTab = searchParams.get('view');
   // ?view=defense was the retired Pipeline Defense tab; it opens the review.
   const tab: ReviewTab = rawTab === 'analytics' ? rawTab : 'review';
@@ -176,15 +183,18 @@ export function SalesReviewsPage() {
               had to assemble the story themselves. */}
           <div className="flex flex-wrap items-center justify-between gap-x-4">
             <ReviewNarrativeLabel label="What happened?" hint="What closed, what moved, and what you promised" />
-            <button type="button" className="min-h-11 text-sm font-semibold text-brand-blue underline"
-              onClick={() => {
-                const section = nextActions.current;
-                if (!section) return;
-                section.open = true;
-                section.querySelector('summary')?.focus();
-              }}>
-              Jump to next actions
-            </button>
+            <div className="flex flex-wrap gap-x-4">
+              {reviewPlanOwner && reviewPlan.status.state === 'ready' && reviewPlan.status.rows.length > 0 && (
+                <button type="button" className="min-h-11 text-sm font-semibold text-brand-blue underline"
+                  onClick={() => showNextActions(followUpHeading.current)}>
+                  Track follow-ups ({reviewPlan.status.rows.length})
+                </button>
+              )}
+              <button type="button" className="min-h-11 text-sm font-semibold text-brand-blue underline"
+                onClick={() => showNextActions()}>
+                Jump to next actions
+              </button>
+            </div>
           </div>
 
           {/* The movement first: what the records prove changed since the week
@@ -248,7 +258,8 @@ export function SalesReviewsPage() {
                 planDraftScope={reviewPlanOwner ? attentionScope : undefined}
                 trackedPlanItems={reviewPlan.status.state === 'ready' && !attentionError ? reviewPlan.status.rows : undefined}
                 workspaceName={workspaceName} reviewSources={attentionSources} title="Commercial attention" />
-              {reviewPlanOwner && <ReviewPlanTracking status={reviewPlan.status} scope={attentionScope} ownerId={reviewPlanOwner}
+              {reviewPlanOwner && <ReviewPlanTracking key={JSON.stringify([attentionScope, reviewPlanOwner, returnItemId])}
+                headingRef={followUpHeading} status={reviewPlan.status} scope={attentionScope} ownerId={reviewPlanOwner}
                 workspace={teamWorkspace} returnItemId={returnItemId} onRetry={reviewPlan.retry} />}
               <TeamCoordinationPanel key={'team-'+attentionScope} scope={reviewScope} commitments={teamCommitments} opportunities={teamWorkspace?.opportunities||[]}/>
               <SharedWorkspacesPanel key={'shared-'+attentionScope} scope={reviewScope} commitments={teamCommitments}/>
