@@ -18,7 +18,7 @@ create table enexia_private.routes (
   workspace_id uuid not null,
   primary key (org_id, provider_id, workflow_id, workspace_id),
   unique (workflow_id, workspace_id),
-  foreign key (org_id, provider_id) references enexia_private.organizations on delete cascade
+  foreign key (org_id, provider_id) references enexia_private.organizations (org_id, provider_id) on delete cascade
 );
 create table enexia_private.watches (
   id uuid primary key default gen_random_uuid(),
@@ -32,7 +32,7 @@ create table enexia_private.watches (
   created_at timestamptz not null default now(),
   unique (user_id, org_id, provider_id, workflow_id, workspace_id, asset_id, version),
   foreign key (org_id, provider_id, workflow_id, workspace_id)
-    references enexia_private.routes on delete cascade
+    references enexia_private.routes (org_id, provider_id, workflow_id, workspace_id) on delete cascade
 );
 alter table enexia_private.organizations enable row level security;
 alter table enexia_private.routes enable row level security;
