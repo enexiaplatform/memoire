@@ -1,3 +1,4 @@
+import { checkSwitcher } from './enexia-browser.mjs';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
@@ -673,6 +674,7 @@ async function scenario(named, surface, guardOnly = false) {
         releaseScope();
       }
       await box.waitFor();
+      await checkSwitcher(page, 'Memoire');
       assert.equal(await page.evaluate(key => localStorage.getItem(key), corruptKey), '{unreadable');
       await page.getByText('Some saved Plan completions could not be read.', { exact: false }).waitFor();
       await box.click().catch(async error => { console.error((await page.locator('body').innerText()).slice(-3000)); throw error; });

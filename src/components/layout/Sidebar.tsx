@@ -1,3 +1,5 @@
+import { AppSwitcher } from '../../enexia/AppSwitcher';
+import { memoireShell } from '../../enexiaContext';
 import { getActiveWorkspaceScope } from '../../services/activeWorkspaceScope';
 import { useEffect, useRef } from 'react';
 import type { ReactNode } from 'react';
@@ -175,6 +177,7 @@ export function Sidebar({ isOpen, onClose }: { isOpen: boolean; onClose: () => v
             one line across the screen rather than stepping at the rail's edge. */}
         <div className="flex h-14 shrink-0 items-center justify-between border-b border-rail-line px-4 sm:h-16">
           <BrandWordmark className="text-xl" />
+          <AppSwitcher context={memoireShell(demoActive, Boolean(user), getActiveWorkspaceScope()?.name)} />
           <button type="button" onClick={onClose} className="-mr-1 rounded-md p-1.5 text-white/60 hover:bg-white/10 hover:text-white lg:hidden" title="Close navigation">
             <X className="h-5 w-5" />
           </button>
