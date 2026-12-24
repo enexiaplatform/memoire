@@ -1,3 +1,4 @@
+import { enexiaAuth } from './_enexiaAuth.js';
 import { stagingAttestation, stagingBindings } from "./_stagingAttestation.js";
 import { createCommercialHandler, createAutomationHandler, createAutomationWorker } from "../.memoire-server/commercial.mjs";
 import { createAiChatHandler } from "./_aiChat.js";
@@ -20,6 +21,9 @@ export default function handler(req: any, res: any) {
   if (process.env.MEMOIRE_STAGING_ATTESTATION === 'true' && !stagingBindings()) {
     res.setHeader('Cache-Control', 'no-store');
     return res.status(503).json({ status: 'staging_scope_unavailable' });
+  }
+  if (['enexia-directory', 'enexia-start', 'enexia-exchange'].includes(req.query?.resource)) {
+    return enexiaAuth(req, res);
   }
   if (req.query?.resource === 'plan-completion') return planCompletion(req, res);
   if (req.query?.resource === 'automations') return automations(req, res);
