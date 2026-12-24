@@ -15,19 +15,36 @@ BEGIN
   IF EXISTS (SELECT FROM public.memoire_review_plan_status() s WHERE s.proposal_id = proposal) THEN
     RETURN 'duplicate';
   END IF;
-  IF item_id IS NULL OR item_id !~ '^review-plan-[0-9a-f]{64}$'
+  -- Match ReviewPlanDraftPanel's UTF-8 key. Two sessions can both see an empty
+  -- projection, so they must contend on the same (user_id, id) primary key.
+  IF jsonb_typeof(p_item#>'{reviewProposal,proposalId}') IS DISTINCT FROM 'string'
      OR coalesce(length(proposal),0) NOT BETWEEN 1 AND 300
-     OR nullif(cited_id,'') IS NULL OR ids IS DISTINCT FROM jsonb_build_array(cited_id)
+     OR item_id IS DISTINCT FROM 'review-plan-' || encode(sha256(convert_to(proposal,'UTF8')),'hex')
+     OR jsonb_typeof(p_guard->'id') IS DISTINCT FROM 'string'
+     OR nullif(btrim(cited_id),'') IS NULL OR ids IS DISTINCT FROM jsonb_build_array(cited_id)
      OR p_item->'done' IS DISTINCT FROM 'false'::jsonb OR p_item ? 'completionRevision'
      OR p_item ? 'completionActivityId' OR p_item->>'source' IS DISTINCT FROM 'user'
-     OR coalesce(p_item->>'isSample','false') <> 'false'
-     OR nullif(btrim(p_item->>'label'),'') IS NULL THEN
+     OR coalesce(p_item->'isSample','false') <> 'false'::jsonb
+     OR coalesce(p_item->'dismissed','false') <> 'false'::jsonb
+     OR coalesce(p_item->'__deleted','false') <> 'false'::jsonb
+     OR jsonb_typeof(p_item->'label') IS DISTINCT FROM 'string'
+     OR p_item->>'label' !~ '[^[:space:]]'
+     OR coalesce(p_item->>'date','') !~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$' THEN
     RAISE EXCEPTION 'Invalid follow-up' USING ERRCODE='22023';
   END IF;
+  BEGIN
+    IF (p_item->>'date')::date < DATE '2000-01-01' THEN
+      RAISE EXCEPTION 'Invalid follow-up date' USING ERRCODE='22023';
+    END IF;
+  EXCEPTION WHEN datetime_field_overflow OR invalid_datetime_format THEN
+    RAISE EXCEPTION 'Invalid follow-up date' USING ERRCODE='22023';
+  END;
 
   IF p_guard->>'kind' = 'thread' THEN
     PERFORM 1 FROM public.commercial_threads t
     WHERE t.user_id=p_owner AND t.id=cited_id AND t.status IN ('active','waiting')
+      AND proposal IN (t.id||':silent', t.id||':no-next', t.id||':money-stuck')
+      AND (proposal <> t.id||':money-stuck' OR t.current_money_state NOT IN ('none','paid'))
       AND t.archived_at IS NULL AND t.updated_at=(p_guard->>'version')::timestamptz
       AND t.status=p_guard->>'status' AND t.current_waiting_party=p_guard->>'waiting'
       AND t.current_money_state=p_guard->>'money' AND t.title=p_guard->>'title'
@@ -38,8 +55,19 @@ BEGIN
     PERFORM 1 FROM public.quotes q
     JOIN public.opportunities o ON o.user_id = q.user_id AND o.id::text = q.payload->>'opportunityId'
       AND lower(coalesce(o.status,'active'))='active' AND lower(o.stage) NOT IN ('won','lost','paused')
-      AND coalesce(nullif(btrim(o.account_name),''), q.payload->>'accountName')=q.payload->>'accountName'
+      -- Match rowToOpportunity's fallback. A quote cannot vouch for its own
+      -- account when the deal only carries a legacy placeholder.
+      AND CASE WHEN lower(btrim(coalesce(o.account_name,''))) IN ('','legacy account','unknown account')
+        THEN EXISTS (
+          SELECT FROM public.accounts a
+          WHERE a.user_id=o.user_id AND a.id=o.account_id
+            AND coalesce(nullif(a.account_name,''),a.name)=q.payload->>'accountName'
+          FOR SHARE
+        )
+        ELSE btrim(o.account_name)=q.payload->>'accountName'
+      END
     WHERE q.user_id=p_owner AND q.id=cited_id AND proposal=cited_id||':expiring'
+      AND coalesce(q.payload->>'id',q.id)=q.id
       AND q.payload->>'status' IN ('Sent','Revised') AND q.payload->>'status'=p_guard->>'status'
       AND q.payload->>'updatedAt'=p_guard->>'version'
       AND q.payload->>'validUntil'=p_guard->>'until' AND q.payload->>'quoteId'=p_guard->>'reference'
@@ -52,6 +80,12 @@ BEGIN
     RAISE EXCEPTION 'Unknown follow-up source' USING ERRCODE='22023';
   END IF;
   IF NOT FOUND THEN RETURN 'changed'; END IF;
+  -- A new promise can invalidate "no next commitment" without editing the thread.
+  IF proposal = cited_id||':no-next' AND EXISTS (
+    SELECT FROM public.commercial_commitments c
+    WHERE c.user_id=p_owner AND c.status='open'
+      AND (c.thread_id=cited_id OR c.opportunity_id=nullif(p_item->>'linkedOpportunityId',''))
+  ) THEN RETURN 'changed'; END IF;
   INSERT INTO public.plan_items(user_id,id,payload,created_at,updated_at)
     VALUES(p_owner,item_id,p_item,(p_item->>'createdAt')::timestamptz,(p_item->>'updatedAt')::timestamptz)
     ON CONFLICT (user_id,id) DO NOTHING RETURNING id INTO saved_id;

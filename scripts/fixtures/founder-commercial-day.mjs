@@ -56,7 +56,8 @@ export function seedFounderCommercialDay({ origin, partial = false }) {
     { ...kernel, id: 'calibration-condition', accountId: university.id, opportunityId: microscope, statement: 'Calibration is included',
       conditionCategory: 'technical', intent: 'hypothesis', lifecycle: 'active', evidenceLinks: [{ evidenceId: 'calibration-conflict', assessment: 'contradicts', recordedAt: at }] }]);
   write('salesActivities', [{ ...time, id: 'practice-request', activityType: 'Call', accountName: university.accountName,
-    linkedOpportunityId: scanner, summary: 'Lab requested a slide scanner quotation and LIMS details.',
+    linkedOpportunityId: scanner, linkedOpportunityName: 'Slide scanner qualification',
+    linkStatus: 'Linked', linkedAccountName: university.accountName, summary: 'Lab requested a slide scanner quotation and LIMS details.',
     rawNote: 'Lab requested a slide scanner quotation and LIMS details.', activityDate: day(-2), tags: [] }]);
 }
 

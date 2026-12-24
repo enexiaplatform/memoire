@@ -135,6 +135,12 @@ try {
     await nav('Today');
     const queue = page.getByRole('region', { name: 'Quote decisions' });
     await queue.getByText(/Slide scanner qualification.*SCANNER-01/).waitFor();
+    await queue.getByText('Lab requested a slide scanner quotation and LIMS details.').waitFor();
+    await queue.getByText(/Provide written LIMS compatibility/).waitFor();
+    assert.doesNotMatch(await queue.innerText(), /revised calibration terms|Microscope renewal/i);
+    const latest = queue.getByRole('link', {name:/Latest activity/});
+    assert.equal(new URL(await latest.getAttribute('href'), base).searchParams.get('activityId'), 'practice-request');
+    assert.equal(new URL(await queue.getByRole('link',{name:'Open deal'}).getAttribute('href'), base).searchParams.get('opportunityId'), opportunity);
     const quoteLink = queue.getByRole('link', {name:'View quote'});
     assert.equal(new URL(await quoteLink.getAttribute('href'), base).searchParams.get('quoteId'), 'SCANNER-01');
     await queue.getByText('Draft customer message').click();
@@ -151,9 +157,19 @@ try {
     await action.click();
     const draft = page.getByRole('region', {name:'Review follow-up draft'});
     assert.match(await draft.getByLabel('Follow-up', {exact:true}).inputValue(), /SCANNER-01/);
+    await draft.getByText('Draft customer message').click();
+    const privateText = draft.getByLabel('Customer message', {exact:true});
+    assert.equal(await privateText.inputValue(), 'Edited locally');
+    await privateText.fill('Private edit from Plan');
+    await draft.getByLabel('Plan date').fill('2035-09-30');
+    await draft.getByText(/This date is after the quote expires/).waitFor();
+    assert.equal(await privateText.count(), 0);
+    assert.match(await draft.getByLabel('Follow-up', {exact:true}).inputValue(), /Check revised terms/);
     await draft.getByRole('link', {name:'Cancel draft'}).click();
     assert.equal((await plans(page)).some(row=>row.reviewProposal),false);
     await nav('Today');
+    await queue.getByText('Draft customer message').click();
+    assert.equal(await message.inputValue(), 'Private edit from Plan');
     await action.click();
     await button('Save to Plan',draft).click();
     await draft.waitFor({state:'detached'});
@@ -161,14 +177,90 @@ try {
     assert.equal(saved.length,1);
     assert.equal(saved[0].linkedOpportunityId,opportunity);
     assert.equal(saved[0].done,false);
+    const focused = page.locator('#focused-plan-item').filter({hasText:'SCANNER-01'});
+    await focused.waitFor();
+    assert.equal(new URL(page.url()).searchParams.get('planItem'), saved[0].id);
+    await focused.getByText('Draft customer message').click();
+    assert.equal(await focused.getByLabel('Customer message', {exact:true}).inputValue(), 'Private edit from Plan');
+    assert.equal(await page.evaluate(() => [localStorage, sessionStorage, history.state].some(s => JSON.stringify(s).includes('Private edit from Plan'))), false);
     await nav('Today');
     const open = queue.getByRole('link',{name:'Open saved follow-up'});
     await open.waitFor();
     assert.equal(await action.count(),0);
     assert.equal(new URL(await open.getAttribute('href'),base).searchParams.get('planItem'),saved[0].id);
     await open.click();
-    await page.locator('#focused-plan-item').filter({hasText:'SCANNER-01'}).waitFor();
-    report.quotes.push({width, result:'PASS'});
+    await focused.waitFor();
+    const activities = () => page.evaluate(() => JSON.parse(localStorage.getItem('memoire.salesActivities.v1')));
+    const before = await activities();
+    const record = button('Record follow-up', focused);
+    await record.click();
+    const drawer = page.getByRole('dialog', {name: /SCANNER-01/});
+    await drawer.getByText(/Slide scanner qualification/).waitFor();
+    await button('Not now',drawer).click();
+    assert.deepEqual(await activities(), before);
+    assert.equal((await plans(page)).find(row => row.id === saved[0].id).done, false);
+    await record.click();
+    if (width === 390) {
+      await drawer.getByLabel('Activity date').fill(before.find(row => row.id === 'practice-request').activityDate);
+      await drawer.getByLabel('Activity entry').selectOption('practice-request');
+      await shot('link-existing');
+      await button('Link and mark done', drawer).click();
+    } else {
+      await drawer.getByLabel(/How it happened/).selectOption('Phone call');
+      await drawer.getByLabel('Name', {exact:true}).fill('Fictional contact');
+      await drawer.getByLabel('What happened').fill('The lab will review the scanner quote at Friday’s meeting.');
+      await shot('capture-follow-up');
+      await button('Capture and mark done', drawer).evaluate(node => { node.click(); node.click(); });
+    }
+    await drawer.waitFor({state:'detached'});
+    const completed = (await plans(page)).filter(row => row.id === saved[0].id);
+    assert.equal(completed.length, 1);
+    assert.equal(completed[0].done, true);
+    const after = await activities();
+    assert.equal(after.length, before.length + (width === 390 ? 0 : 1));
+    const activity = after.find(row => row.id === completed[0].completionActivityId);
+    assert.equal(activity.linkedOpportunityId, opportunity);
+    if (width === 390) assert.equal(activity.id, 'practice-request');
+    else assert.match(activity.summary, /review the scanner quote/);
+    await nav('Today');
+    await followUp(page).waitFor();
+    assert.equal(await queue.count(), 0);
+    report.quotes.push({width, capture: width === 390 ? 'linked' : 'created', result:'PASS'});
+  });
+
+  await run(390, 'Complete', async ({page,nav,shot}) => {
+    // Two quotes for one university. The second deal must not inherit the scanner's evidence.
+    await page.evaluate(() => {
+      const key = 'memoire.quotes.v1';
+      const quotes = JSON.parse(localStorage.getItem(key));
+      const microscope = JSON.parse(localStorage.getItem('memoire.opportunities.v1')).find(row => row.opportunityName === 'Microscope renewal');
+      quotes.push({...quotes[0], id:'MICRO-02', quoteId:'MICRO-02', title:'Quote MICRO-02',
+        opportunityId:microscope.id, opportunityName:microscope.opportunityName,
+        validUntil: new Date(Date.now() - 3 * 86400000).toISOString().slice(0,10)});
+      localStorage.setItem(key, JSON.stringify(quotes));
+    });
+    await page.reload();
+    await nav('Today');
+    const queue = page.getByRole('region', {name:'Quote decisions'});
+    const filters = queue.getByRole('group', {name:'Filter quote decisions'});
+    await filters.getByRole('button', {name:'Expired 1'}).click();
+    await queue.getByRole('link', {name:'Plan revision'}).waitFor();
+    assert.match(await queue.innerText(), /Microscope renewal.*MICRO-02/);
+    assert.doesNotMatch(await queue.innerText(), /LIMS|Draft customer message|SCANNER-01/);
+    const search = queue.getByRole('searchbox');
+    await search.fill('SCANNER-01');
+    await queue.getByRole('button', {name:'Clear filters'}).click();
+    await search.fill('Heliotrope scanner');
+    await queue.getByText('Draft customer message').click();
+    await queue.getByLabel('Customer message',{exact:true}).fill('Cleared on refresh');
+    assert.doesNotMatch(await queue.innerText(), /MICRO-02/);
+    await page.reload();
+    await queue.getByText('Draft customer message').click();
+    assert.match(await queue.getByLabel('Customer message',{exact:true}).inputValue(), /SCANNER-01/);
+    assert.equal(await queue.evaluate(panel => panel.scrollWidth <= panel.clientWidth + 1), true);
+    await filters.getByRole('button', {name:'Expired 1'}).click();
+    await shot('expired-filter');
+    report.quoteFilters = 'PASS';
   });
 
   for (const width of [1440, 390]) assert.equal(new Set(report.benchmark.filter(row => row.width === width).map(row => row.date)).size, 1);

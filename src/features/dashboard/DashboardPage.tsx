@@ -266,7 +266,8 @@ export function TodayPage({ variant = 'today' }: { variant?: 'today' | 'referenc
    * engines from the same rows, rather than cheaper estimates of them. Null
    * until they arrive, and the cards wait rather than reading zero.
    */
-  const [pictureRecords, setPictureRecords] = useState<{
+  const [loadedPicture, setPictureRecords] = useState<{
+    scope: string;
     receivables: OrderReceivableRecord[];
     costs: OrderCostRecord[];
     milestones: OrderMilestoneRecord[];
@@ -274,6 +275,8 @@ export function TodayPage({ variant = 'today' }: { variant?: 'today' | 'referenc
     /** Weeks confirmed in Review - the first-week path's fifth step. */
     weeklyReviews: WeeklyCommitmentSnapshot[];
   } | null>(null);
+
+  const pictureRecords = loadedPicture?.scope === dailyExecutionScope ? loadedPicture : null;
 
   const refreshDashboard = useCallback(async (options: DashboardLoadOptions = {}) => {
     const sampleActive = hasLocalSampleData();
@@ -624,12 +627,12 @@ export function TodayPage({ variant = 'today' }: { variant?: 'today' | 'referenc
       loadSupplierCommitmentsForWorkspace(dataUserId, sampleDataActive),
       loadWeeklyCommitmentsForWorkspace(dataUserId, sampleDataActive),
     ]).then(([receivables, costs, milestones, supplierCommitments, weeklyReviews]) => {
-      if (active) setPictureRecords({ receivables, costs, milestones, supplierCommitments, weeklyReviews });
+      if (active) setPictureRecords({ scope: dailyExecutionScope, receivables, costs, milestones, supplierCommitments, weeklyReviews });
     }).catch(error => {
       if (active) { setPictureRecords(null); setCashLoadError(error instanceof Error ? error.message : 'The collection data could not be loaded.'); }
     });
     return () => { active = false; };
-  }, [authLoading, sampleDataActive, user?.id, variant]);
+  }, [authLoading, dailyExecutionScope, sampleDataActive, user?.id, variant]);
 
   const handleLoadDemoSandbox = async () => {
     loadSampleDataset();
@@ -1075,7 +1078,9 @@ export function TodayPage({ variant = 'today' }: { variant?: 'today' | 'referenc
               <div className="grid grid-cols-1 gap-[18px] xl:grid-cols-[minmax(0,1.62fr)_minmax(0,1fr)] xl:items-start">
                 <div className="flex min-w-0 flex-col gap-[18px]">
                   <TodayTopThreeActions actions={todayCenter.topActions} dealCount={pipelinePicture.dealCount} verifiedFollowUp={verifiedFollowUp} followUpDraft={followUpDraft} />
-                  <QuoteDecisionQueue key={attentionScope} items={quoteFollowUps} scope={attentionScope} />
+                  <QuoteDecisionQueue key={attentionScope} items={quoteFollowUps} scope={attentionScope}
+                    activities={kernelWorkspace?.activities || []} suppliers={pictureRecords?.supplierCommitments}
+                    sample={sampleDataActive} ownerId={user?.id} />
                   {/* Lead exceptions compete for the three moves on rank, and on a
                       busy book overdue money rightly wins. They are not allowed to
                       vanish for that: whatever did not make the three is named

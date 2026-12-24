@@ -23,6 +23,7 @@ const session = { user, access_token: 'fixture-token', refresh_token: 'fixture-r
 
 async function scenario(named, surface, guardOnly = false) {
   const fromPlan = surface === "Plan";
+  const freshCapture = surface === 'New activity';
   const fromReview = surface === 'Review';
   const context = await browser.newContext({ viewport: { width: 1440, height: 1000 }, timezoneId: 'UTC' });
   let releaseScope;
@@ -36,7 +37,7 @@ async function scenario(named, surface, guardOnly = false) {
   try {
     const priorSaturday = new Date(Date.parse(stamp) - 14 * 86_400_000);
     priorSaturday.setUTCDate(priorSaturday.getUTCDate() - ((priorSaturday.getUTCDay() + 1) % 7));
-    const planDate = fromPlan ? day : priorSaturday.toISOString().slice(0, 10);
+    const planDate = fromPlan || freshCapture ? day : priorSaturday.toISOString().slice(0, 10);
     const plan = { id: 'synthetic-plan', date: planDate, label: 'Call the fixture account', tag: 'Fixture account', createdAt: stamp, updatedAt: stamp, done: false, source: 'user' };
     const activityId = randomUUID();
     let existing = {
@@ -45,6 +46,7 @@ async function scenario(named, surface, guardOnly = false) {
     };
     const requests = [];
     const reviewWrites = [];
+    const createdActivities = [];
     let reviewStatus = 'planned';
     let reviewOutcome = null;
     let reviewOutcomeState = 'unrecorded';
@@ -196,6 +198,11 @@ async function scenario(named, surface, guardOnly = false) {
         }
         if (req.method() === 'POST') {
           const payload = req.postDataJSON();
+          if (freshCapture) {
+            assert.equal(payload.user_id, named ? owner : login);
+            assert.equal(req.headers()['x-memoire-data-workspace'] === workspace, named);
+            createdActivities.push(payload);
+          }
           existing = { ...existing, ...payload, created_at: stamp, updated_at: stamp };
           return respond(existing);
         }
@@ -351,8 +358,22 @@ async function scenario(named, surface, guardOnly = false) {
         await summary.waitFor();
         if (!await summary.evaluate(node => node.closest('details').open)) await summary.click();
       };
-      await openStatus();
+      await page.goto(base + '/app/reviews');
+      await page.getByRole('button', { name: /^Track follow-ups \(/ }).click();
+      await page.waitForFunction(() => document.activeElement?.textContent === 'Review follow-ups in Plan');
       await savedRow.getByText(/· Planned$/).waitFor();
+      const byStage = name => tracking.getByRole('group', {name: 'Filter review follow-ups'}).getByRole('button', {name, exact: true});
+      await byStage('Planned').click();
+      assert.equal(await byStage('Planned').getAttribute('aria-pressed'), 'true');
+      const search = tracking.getByRole('searchbox', {name: 'Search review follow-ups'});
+      await search.fill('terms revised');
+      await savedRow.waitFor();
+      await byStage('Recorded').click();
+      await tracking.getByText('No follow-ups match these filters.').waitFor();
+      assert.equal(await savedRow.count(), 0);
+      await tracking.getByRole('button', {name: 'Clear filters'}).click();
+      assert.equal(await search.inputValue(), '');
+      await savedRow.waitFor();
       assert.match(await tracking.getByLabel('Review follow-up status overview').innerText(),
         /1 Planned · 0 Reported · 0 Verified · 0 Confirmed outcomes/);
       await savedRow.getByText('Outcome not yet confirmed', { exact: true }).waitFor();
@@ -368,12 +389,14 @@ async function scenario(named, surface, guardOnly = false) {
 
       reviewStatus = 'reported_done';
       await openStatus();
+      await byStage('Needs proof').click();
       await savedRow.getByText(/· Reported Done$/).waitFor();
       assert.equal(await savedRow.getByText(/Verified Done/).count(), 0);
       assert.equal(await savedRow.getByRole('link', { name: /^View linked Activity/ }).count(), 0);
       assert.equal(await savedRow.getByText('Verified Activity', { exact: true }).count(), 0);
       reviewStatus = 'verified_done';
       await openStatus();
+      await byStage('Check outcome').click();
       await savedRow.getByText(/· Verified Done$/).waitFor();
       assert.match(await tracking.getByLabel('Review follow-up status overview').innerText(),
         /0 Planned · 0 Reported · 1 Verified · 0 Confirmed outcomes/);
@@ -551,6 +574,7 @@ async function scenario(named, surface, guardOnly = false) {
       reviewOutcome = { result: 'Won', date: day, reason: 'Customer signed the renewal.' };
       await page.setViewportSize({ width: 390, height: 844 });
       await openStatus();
+      await byStage('Recorded').click();
       await savedRow.getByText(/Confirmed opportunity outcome · Won/).waitFor();
       assert.match(await tracking.getByLabel('Review follow-up status overview').innerText(), /1 Confirmed outcomes/);
       await savedRow.getByText('Customer signed the renewal.', { exact: true }).waitFor();
@@ -618,6 +642,26 @@ async function scenario(named, surface, guardOnly = false) {
       assert.equal(reviewWrites.length, 1);
       assert.deepEqual(errors, []);
       console.log('Review verified: possible legacy matches, duplicate warning, scoped delayed reads, and return after explicit Capture save.');
+      return;
+    } else if (freshCapture) {
+      await page.setViewportSize({width: named ? 390 : 1440, height: 900});
+      await page.goto(base + '/app/timeline?view=upcoming');
+      await page.getByRole('checkbox', {name: 'Mark "Call the fixture account" done', exact: true}).click();
+      const drawer = page.getByRole('dialog', {name: /Record Call the fixture account/});
+      await drawer.getByLabel(/How it happened/).selectOption('Desk work');
+      await drawer.getByLabel('What happened').fill('Reviewed pricing assumptions before the call.');
+      await drawer.getByRole('button', {name:'Capture and mark done'}).evaluate(node => { node.click(); node.click(); });
+      await drawer.waitFor({state:'detached'});
+      await page.getByRole('checkbox', {name: 'Mark "Call the fixture account" not done', exact: true}).waitFor();
+      assert.equal(createdActivities.length, 1);
+      assert.equal(requests.length, 1);
+      assert.equal(requests[0].activityId, createdActivities[0].id);
+      assert.notEqual(requests[0].activityId, activityId);
+      assert.equal(requests[0].expectedUpdatedAt, plan.updatedAt);
+      assert.ok(completed.completionRevision);
+      assert.equal(completed.completionActivityId, createdActivities[0].id);
+      assert.deepEqual(errors, []);
+      console.log((named ? 'Named' : 'Default') + ' Plan creation verified with one Activity and one receipt.');
       return;
     } else if (fromPlan) {
       await page.goto(base + '/app/timeline?view=upcoming');
@@ -801,6 +845,7 @@ try {
     for (const named of [false, true]) {
       await scenario(named, "Plan");
       await scenario(named, "Capture");
+      await scenario(named, 'New activity');
     }
     await scenario(false, 'Review', true);
     await scenario(false, 'Review');

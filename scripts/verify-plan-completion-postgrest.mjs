@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { createHmac, randomUUID } from 'node:crypto';
+import { createHash, createHmac, randomUUID } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { readFileSync, readdirSync } from 'node:fs';
 
@@ -262,3 +262,40 @@ sql(`UPDATE public.plan_items SET payload=payload || '{"__deleted":true}'
 assert.ok(!(await readReviewStatus()).data.some(row => row.item_id === followUpId));
 assert.equal((await readReviewStatus()).data.find(row => row.item_id === forged)?.activity_evidence, null);
 console.log('Review evidence verified: active session, scoped Activity and outcome reads, conflicting outcomes, reopen, and deletion.');
+
+// Race independent HTTP requests against a real primary key in the selected workspace.
+const decisionId = randomUUID();
+const scanner = randomUUID();
+const proposalId = decisionId + ':expiring';
+const decisionPlan = {
+  id: 'review-plan-' + createHash('sha256').update(proposalId, 'utf8').digest('hex'),
+  reviewProposal: { proposalId, sourceRecordIds: [decisionId] },
+  linkedAccountName: 'Lab', linkedOpportunityId: scanner, source: 'user', done: false,
+  date: '2026-11-19', label: 'Confirm scanner terms', createdAt: stamp, updatedAt: stamp,
+};
+const quoteGuard = { kind: 'quote', id: decisionId, reference: 'LAB-02', until: '2026-11-20', status: 'Sent', version: stamp };
+asPlanOwner(`
+  INSERT INTO public.opportunities(id,user_id,title,account_name)
+    VALUES('${scanner}','${owner}','Scanner','Lab');
+  INSERT INTO public.quotes(user_id,id,payload,updated_at)
+    VALUES('${owner}','${decisionId}',jsonb_build_object('id','${decisionId}','opportunityId','${scanner}',
+      'quoteId','LAB-02','accountName','Lab','validUntil','2026-11-20','updatedAt','${stamp}','status','Sent'),'${stamp}');
+`);
+async function saveDecision(item, guard, book = firstBook) {
+  const response = await fetch(endpoint + '/rpc/memoire_create_review_follow_up', {
+    method: 'POST', signal: AbortSignal.timeout(10000),
+    headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + identity, 'x-memoire-data-workspace': book },
+    body: JSON.stringify({p_owner: owner, p_item: item, p_guard: guard}),
+  });
+  return {code: response.status, data: await response.json()};
+}
+assert.equal((await saveDecision(decisionPlan, quoteGuard, secondBook)).code, 403);
+assert.deepEqual(await saveDecision(decisionPlan, {...quoteGuard, status:'Revised'}), {code:200,data:'changed'});
+const attempts = [decisionPlan, {...decisionPlan, label: 'Review revised terms'}];
+const decisions = await Promise.all(attempts.map(item => saveDecision(item, quoteGuard)));
+assert.deepEqual(decisions.map(row => row.data).sort(), ['created', 'duplicate']);
+const savedDecisions = (await readReviewStatus()).data.filter(row => row.proposal_id === proposalId);
+assert.equal(savedDecisions.length, 1);
+assert.equal(savedDecisions[0].label, attempts[decisions.findIndex(row => row.data === 'created')].label);
+assert.equal(savedDecisions[0].completion_status, 'planned');
+console.log('Concurrent quote saves created exactly one follow-up in the selected workspace.');

@@ -1,14 +1,19 @@
 import { Link } from 'react-router-dom';
-import { useEffect, useRef } from 'react';
+import { useEffect, useMemo, useRef, useState, type Ref } from 'react';
 import { formatSafeBusinessDate } from '../../utils/safeDate';
-import { confirmedReviewOutcome, planItemHref, requiresLegacyReviewLookup, reviewOutcomeGap, reviewPendingFollowUp, reviewPlanStatusLabels } from '../../utils/reviewPlanStatus';
+import { planItemHref, requiresLegacyReviewLookup, reviewOutcomeGap, reviewPendingFollowUp, reviewPlanStatusLabels } from '../../utils/reviewPlanStatus';
 import type { PlanStatus } from './useReviewPlanStatus';
 import type { SalesWorkspaceData } from '../../services/workspaceData';
 import { findPossibleReviewFollowUps } from '../../utils/legacyReviewFollowUps';
+import { followUpFilters, reviewFollowUps, type FollowUpFilter } from './reviewFollowUps';
 
-export function ReviewPlanTracking({ status, scope, ownerId, workspace, returnItemId, onRetry }: {
+export function ReviewPlanTracking({ status, scope, ownerId, workspace, returnItemId, onRetry, headingRef }: {
   status: PlanStatus; scope: string; ownerId: string; workspace: SalesWorkspaceData | null; returnItemId?: string; onRetry: () => void;
+  headingRef: Ref<HTMLHeadingElement>;
 }) {
+  const [filter, setFilter] = useState<FollowUpFilter>('all');
+  const [query, setQuery] = useState('');
+  const search = useRef<HTMLInputElement>(null);
   const returnTitle = useRef<HTMLParagraphElement>(null);
   const focusedItem = useRef<string | undefined>(undefined);
   useEffect(() => {
@@ -17,23 +22,17 @@ export function ReviewPlanTracking({ status, scope, ownerId, workspace, returnIt
       focusedItem.current = returnItemId;
     }
   }, [returnItemId, status.state]);
+  const possibleFollowUps = useMemo(() => status.state === 'ready' && status.legacy.state === 'ready' && workspace
+    ? findPossibleReviewFollowUps(status.rows, status.legacy.plans, workspace, ownerId) : null, [status, workspace, ownerId]);
   if (status.state === 'ready' && status.rows.length === 0) return null;
   const legacy = status.state === 'ready' ? status.legacy : undefined;
-  const possibleFollowUps = status.state === 'ready' && status.legacy.state === 'ready' && workspace
-    ? findPossibleReviewFollowUps(status.rows, status.legacy.plans, workspace, ownerId) : null;
-  // Keep the summary tied to the same authorized projection as each row.
-  const counts = status.state === 'ready' ? {
-    planned: status.rows.filter(row => row.completion_status === 'planned').length,
-    reported: status.rows.filter(row => row.completion_status === 'reported_done').length,
-    verified: status.rows.filter(row => row.completion_status === 'verified_done').length,
-    outcomes: status.rows.filter(row => Boolean(confirmedReviewOutcome(row.activity_evidence))).length,
-  } : null;
+  const list = status.state === 'ready' ? reviewFollowUps(status.rows, filter, query) : null;
   return (
-    <section aria-label="Review follow-ups in Plan" className="rounded-panel border border-line p-4">
+    <section aria-label="Review follow-ups in Plan" className="min-w-0 rounded-panel border border-line p-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <h2 className="text-sm font-bold text-ink">Review follow-ups in Plan</h2>
-        {counts && <p aria-label="Review follow-up status overview" className="text-xs text-muted">
-          {counts.planned} Planned · {counts.reported} Reported · {counts.verified} Verified · {counts.outcomes} Confirmed outcomes
+        <h2 ref={headingRef} tabIndex={-1} className="scroll-mt-24 text-sm font-bold text-ink">Review follow-ups in Plan</h2>
+        {list && <p aria-label="Review follow-up status overview" className="text-xs text-muted">
+          {list.counts.planned} Planned · {list.counts.proof} Reported · {list.counts.check + list.counts.recorded} Verified · {list.confirmedCount} Confirmed outcomes
         </p>}
       </div>
       {status.state === 'loading' && <p role="status" className="mt-2 text-sm text-muted">Checking Plan items…</p>}
@@ -48,10 +47,36 @@ export function ReviewPlanTracking({ status, scope, ownerId, workspace, returnIt
           Retry possible follow-ups
         </button>
       </div>}
-      {status.state === 'ready' && <ul className="mt-3 space-y-3">
-        {status.rows.map(row => {
-          const activity = row.activity_evidence;
-          const outcome = confirmedReviewOutcome(activity);
+      {list && <div className="mt-3 space-y-2">
+        <div role="group" aria-label="Filter review follow-ups" className="flex flex-wrap gap-2">
+          {followUpFilters.map(([value, label]) => (
+            <button key={value} type="button" aria-pressed={filter === value} aria-label={label}
+              aria-description={`${list.counts[value]} follow-ups`} onClick={() => setFilter(value)}
+              className={`inline-flex min-h-11 items-center gap-2 rounded-xl border px-3 text-xs font-semibold focus-visible:ring-2 focus-visible:ring-brand-blue ${
+                filter === value ? 'border-navy bg-navy text-white' : 'border-line bg-white text-ink hover:bg-gray-50'
+              }`}>
+              {label}<span className="font-mono tabular-nums">{list.counts[value]}</span>
+            </button>
+          ))}
+        </div>
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+          <input ref={search} type="search" aria-label="Search review follow-ups"
+            placeholder="Search tasks, activities or opportunities" autoComplete="off"
+            value={query} onChange={event => setQuery(event.currentTarget.value)}
+            className="min-h-11 w-full min-w-0 flex-auto rounded-lg border border-line px-3 text-sm text-ink sm:w-auto" />
+          {(filter !== 'all' || query) && <button type="button" className="min-h-11 text-sm font-semibold text-brand-blue underline"
+            onClick={() => { setFilter('all'); setQuery(''); search.current?.focus(); }}>
+            Clear filters
+          </button>}
+        </div>
+        <p role="status" className="text-xs text-muted">
+          {list.visible.length ? `Showing ${list.visible.length} of ${list.counts.all} follow-ups across all dates.` : 'No follow-ups match these filters.'}
+          {filter === 'planned' && list.visible.length > 1 && ' Earliest due first.'}
+          {list.counts.recorded > list.confirmedCount && ' Confirmed outcomes count each opportunity once.'}
+        </p>
+      </div>}
+      {list && <ul className="mt-3 space-y-3">
+        {list.visible.map(({ row, activity, outcome, overdue }) => {
           const gap = activity && !outcome ? reviewOutcomeGap(activity) : null;
           const followUp = activity && !outcome ? reviewPendingFollowUp(activity) : null;
           const opportunity = activity?.opportunity_id;
@@ -64,10 +89,14 @@ export function ReviewPlanTracking({ status, scope, ownerId, workspace, returnIt
               <p ref={row.item_id === returnItemId ? returnTitle : undefined}
                 tabIndex={row.item_id === returnItemId ? -1 : undefined}
                 className="break-words text-sm font-semibold text-ink">{row.label}</p>
-              <p className="text-xs text-muted">{formatSafeBusinessDate(row.plan_date)} · {reviewPlanStatusLabels[row.completion_status]}</p>
+              <div className="flex flex-wrap items-center gap-x-2 text-xs text-muted">
+                <p>{formatSafeBusinessDate(row.plan_date)} · {reviewPlanStatusLabels[row.completion_status]}</p>
+                {overdue && <span className="font-semibold text-tint-red-ink">Overdue</span>}
+              </div>
             </div>
             {activity && <div className="min-w-0 rounded-lg bg-gray-50 p-3 text-sm">
               <p className="font-semibold text-ink">Verified Activity</p>
+              {opportunity && activity.opportunity_name?.trim() && <p className="break-words text-ink">{activity.opportunity_name}</p>}
               <p className="text-muted">{formatSafeBusinessDate(activity.date)} · {activity.type?.trim() || 'Type unavailable'}</p>
               {activity.summary?.trim() && <p className="whitespace-pre-wrap break-words text-ink">{activity.summary}</p>}
             </div>}
@@ -91,9 +120,11 @@ export function ReviewPlanTracking({ status, scope, ownerId, workspace, returnIt
               <p className="whitespace-pre-wrap break-words text-muted">{outcome.reason}</p>
             </div> : <div className="min-w-0 rounded-lg bg-gray-50 p-3 text-sm text-muted">
               <p className="font-semibold text-ink">Outcome not yet confirmed</p>
+              {row.completion_status === 'planned' && <p>Open this task in Plan to record what happened.</p>}
+              {row.completion_status === 'reported_done' && <p>In Plan, check for an existing Activity and confirm its link, or capture the missing Activity.</p>}
               {gap && <p>{gap}</p>}
               {followUp && <p>A Plan item is already open for this opportunity.</p>}
-              {canCapture && (!requiresLegacyReviewLookup(row) || legacy?.state === 'ready') &&
+              {canCapture && !possible && (!requiresLegacyReviewLookup(row) || legacy?.state === 'ready') &&
                 <p>Capture a follow-up when you have a new update.</p>}
             </div>}
             <div className="flex min-w-0 flex-wrap items-center gap-2 text-sm font-semibold text-brand-blue">

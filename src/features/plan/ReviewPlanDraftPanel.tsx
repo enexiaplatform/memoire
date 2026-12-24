@@ -1,12 +1,15 @@
 import { useEffect, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
+import { QuoteMessageEditor } from '../quotes/QuoteMessageEditor';
+import { useLocalDay } from '../../hooks/useLocalDay';
+import { planItemHref } from '../../utils/reviewPlanStatus';
 import { isDemoWorkspaceActive } from '../../lib/demoMode';
 import { guardLocalWorkspaceScope } from '../../services/localWorkspaceOwner';
 import { loadPlanItems, loadPlanItemsForWorkspace } from '../../services/planItemStore';
 import { getWorkspaceSyncFailureCount } from '../../services/workspaceSyncStatus';
 import type { CommercialCommitment } from '../../domain/commercialKernel/types';
 import { loadSalesWorkspaceData, type SalesWorkspaceData } from '../../services/workspaceData';
-import { formatSafeBusinessDate, isValidBusinessDate, todayDateKey } from '../../utils/safeDate';
+import { formatSafeBusinessDate, isValidBusinessDate } from '../../utils/safeDate';
 import { matchingReviewPlanItem, type ReviewPlanHandoff } from '../../utils/reviewPlanDraft';
 import { createPersonalPlanRecord, splitBracketTag, type PlanRecord } from '../../utils/weeklyPlan';
 import type { RankedRecommendation } from '../../domain/commercialKernel/rankRecommendations';
@@ -66,7 +69,9 @@ export function ReviewPlanDraftPanel({
     return () => { mounted.current = false; };
   }, []);
 
-  const proposedLabel = quote ? quoteAction(quote, todayDateKey()) : proposal?.verifiedPrerequisiteId && proposal.question
+  const today = useLocalDay();
+  const afterValidity = quote && isValidBusinessDate(draftDate) && draftDate > quote.validUntil;
+  const proposedLabel = quote ? quoteAction(quote, afterValidity ? draftDate : today) : proposal?.verifiedPrerequisiteId && proposal.question
     ? proposal.question
     : proposal?.candidateAction || proposal?.recommendedAction || '';
   const label = editedLabel ?? (eligible ? proposedLabel : '');
@@ -134,7 +139,7 @@ export function ReviewPlanDraftPanel({
         setError('This proposal already has a Plan item. Open Plan to review the saved item.');
         return;
       }
-      navigate(plan(draftDate), { replace: true });
+      navigate(planItemHref(record.id, draftDate), { replace: true, state: { planItemScope: scope } });
     } catch {
       if (mounted.current) setError('Could not save this draft. Your edits are still here.');
     } finally {
@@ -160,7 +165,7 @@ export function ReviewPlanDraftPanel({
           <form onSubmit={event => { event.preventDefault(); void save(); }} className="space-y-3">
             <p className="text-sm text-muted">{workspaceName} · Proposed{ownerId === null ? ' · This browser only' : ''}</p>
             <p className="text-sm">{proposal?.accountName}{deal && <> · {deal.opportunityName}</>}</p>
-            {quote && <p className="break-words text-sm text-ink">Quote {quote.quoteId} · {quote.validUntil < todayDateKey() ? 'Expired' : 'Valid through'} {formatSafeBusinessDate(quote.validUntil)}</p>}
+            {quote && <p className="break-words text-sm text-ink">Quote {quote.quoteId} · {quote.validUntil < today ? 'Expired' : 'Valid through'} {formatSafeBusinessDate(quote.validUntil)}</p>}
             <label className="block text-sm font-semibold">Follow-up
               <input autoFocus className="mt-1 block min-h-11 w-full rounded-lg border border-line px-3"
                 value={label} maxLength={500} disabled={saving} onChange={event => setEditedLabel(event.target.value)} required />
@@ -169,6 +174,10 @@ export function ReviewPlanDraftPanel({
               <input type="date" className="mt-1 block min-h-11 max-w-full rounded-lg border border-line px-3"
                 value={draftDate} disabled={saving} onChange={event => setDraftDate(event.target.value)} required />
             </label>
+            {quote && afterValidity && <p role="status" className="text-sm text-amber-800">
+              This date is after the quote expires. Check revised terms before contacting the customer.
+            </p>}
+            {quote && !afterValidity && <QuoteMessageEditor quote={quote} scope={scope} today={today} />}
             <div className="text-sm text-muted">
               <p className="font-semibold text-ink">Source evidence</p>
               <ul className="list-disc break-words pl-5">
@@ -178,7 +187,7 @@ export function ReviewPlanDraftPanel({
             {duplicate && <p role="alert">Possible duplicate: “{duplicate.label}” on {formatSafeBusinessDate(duplicate.date)}.
               {duplicate.reviewProposal?.proposalId === origin.proposalId ? ' This proposal already has a Plan item.' : ' Change the draft or review the existing item.'}
             </p>}
-            {duplicate && <Link replace to={plan(duplicate.date)} className="inline-flex min-h-11 items-center font-semibold text-brand-blue underline">Open matching Plan week</Link>}
+            {duplicate && <Link replace to={planItemHref(duplicate.id, duplicate.date)} state={{planItemScope: scope}} className="inline-flex min-h-11 items-center font-semibold text-brand-blue underline">Open matching Plan week</Link>}
             {error && <p role="alert">{error}</p>}
             <button type="submit" disabled={saving || !reviewedBasis || Boolean(duplicate) || !candidate.label.trim() || !isValidBusinessDate(draftDate)}
               className="min-h-11 rounded-lg bg-brand-blue px-4 font-semibold text-white disabled:opacity-50">Save to Plan</button>
