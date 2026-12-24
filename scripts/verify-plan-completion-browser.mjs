@@ -833,6 +833,57 @@ async function scenario(named, surface, guardOnly = false) {
   }
 }
 
+// Exercise the real app and Supabase client without reaching a hosted identity provider.
+async function checkEnexiaLogin() {
+  const context = await browser.newContext({ serviceWorkers: 'block', viewport: { width: 390, height: 844 } });
+  const org = 'aaaabbbb-0000-4000-8000-000000000001';
+  const starts = [], exchanges = [], direct = [];
+  try {
+    await context.route('**/*', async route => {
+      const request = route.request();
+      const url = new URL(request.url());
+      if (url.origin === 'https://saml.example.test') {
+        return route.fulfill({ status: 302, headers: { Location: base + '/enexia/callback?code=synthetic-code' } });
+      }
+      if (url.origin !== base) {
+        if (url.pathname.startsWith('/auth/v1/')) direct.push(url.pathname);
+        return route.abort();
+      }
+      if (url.pathname === '/api/commercial') {
+        switch (url.searchParams.get('resource')) {
+          case 'enexia-directory':
+            return route.fulfill({ json: { organizations: [{ id: org, name: 'Example Lab' }] } });
+          case 'enexia-start':
+            starts.push(request.postDataJSON());
+            return route.fulfill({ json: { url: 'https://saml.example.test/login' } });
+          case 'enexia-exchange':
+            exchanges.push(request.postDataJSON());
+            return route.fulfill({ status: 403, json: { error: 'denied' } });
+        }
+      }
+      return route.continue();
+    });
+    const page = await context.newPage();
+    page.setDefaultTimeout(15_000);
+    await page.goto(base + '/login');
+    await page.getByRole('button', { name: 'Continue with Example Lab SSO' }).click();
+    const denied = page.getByRole('alert').filter({ hasText: 'Sign-in could not be completed' });
+    await denied.waitFor();
+    assert.deepEqual(starts, [{ organizationId: org }]);
+    assert.deepEqual(exchanges, [{ code: 'synthetic-code' }]);
+    assert.equal(page.url(), base + '/enexia/callback');
+    await page.goto(base + '/enexia/callback?code=invalid-code#access_token=blocked&refresh_token=blocked');
+    await denied.waitFor();
+    assert.equal(page.url(), base + '/enexia/callback');
+    assert.equal(exchanges.length, 1);
+    assert.deepEqual(direct, []);
+    assert.equal(await page.evaluate(() => localStorage.getItem('memoire.supabase.auth')), null);
+    console.log('Enexia login selection, one exchange, callback scrubbing and denied membership verified.');
+  } finally {
+    await context.close();
+  }
+}
+
 const outDir = await mkdtemp(join(tmpdir(), 'memoire-plan-browser-'));
 let server;
 try {
@@ -843,6 +894,7 @@ try {
   server = await preview({ ...config, preview: { host: '127.0.0.1', port: 0 } });
   base = server.resolvedUrls.local[0].replace(/\/$/, '');
   browser = await chromium.launch(process.argv.includes('--system-chrome') ? { channel: 'chrome' } : {});
+  await checkEnexiaLogin();
   for (let iteration = 0; iteration < repeat; iteration++) {
     for (const named of [false, true]) {
       await scenario(named, "Plan");

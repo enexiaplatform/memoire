@@ -13,6 +13,7 @@ const PersonalWorkspacesPage = lazy(() => import('./features/workspaces/Personal
 const AppShell = lazy(() => import('./components/layout/AppShell').then((module) => ({ default: module.AppShell })));
 const LandingPage = lazy(() => import('./pages/LandingPage').then((module) => ({ default: module.LandingPage })));
 const NotFoundPage = lazy(() => import('./pages/NotFoundPage').then((module) => ({ default: module.NotFoundPage })));
+const EnexiaCallback = lazy(() => import('./features/auth/EnexiaSignIn').then(module => ({ default: module.EnexiaCallback })));
 const LoginPage = lazy(() => import('./features/auth/LoginPage').then((module) => ({ default: module.LoginPage })));
 const SignupPage = lazy(() => import('./features/auth/SignupPage').then((module) => ({ default: module.SignupPage })));
 const VerifyEmailPage = lazy(() => import('./features/auth/VerifyEmailPage').then((module) => ({ default: module.VerifyEmailPage })));
@@ -100,6 +101,7 @@ function App() {
           {import.meta.env.VITE_ENABLE_WORKSPACE_PREVIEW === 'true' && (
             <Route path="/preview/workspaces" element={<WorkspacePreviewPage />} />
           )}
+          <Route path="/enexia/callback" element={<EnexiaCallback />} />
           <Route path="/login" element={<LoginPage />} />
           <Route path="/signup" element={<SignupPage />} />
           <Route path="/verify-email" element={<VerifyEmailPage />} />

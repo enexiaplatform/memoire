@@ -1,5 +1,5 @@
 {
-  "git": {"deploymentEnabled": {"codex/workspace-selector-contract":false,"codex/plan-journal-recovery":false,"codex/enexia-staging-foundation":false,"codex/pr01-staging-reliability":false,"codex/pr01-staging-protection-preflight":false,"codex/agent-authorization-foundation":false,"codex/advisory-action-receipt":false,"codex/trusted-advisory-history":false,"codex/agent-action-contract":false,"codex/sdk-lint-repeatability":false,"codex/memoire-integration-verification":false,"codex/memoire-development":false,"codex/memoire-user-audit":false,"codex/memoire-beta":false,"codex/memoire-seller-loop":false,"codex/memoire-follow-through":false,"codex/enexia-modular-shell-v1":false}},
+  "git": {"deploymentEnabled": {"codex/workspace-selector-contract":false,"codex/plan-journal-recovery":false,"codex/enexia-staging-foundation":false,"codex/pr01-staging-reliability":false,"codex/pr01-staging-protection-preflight":false,"codex/agent-authorization-foundation":false,"codex/advisory-action-receipt":false,"codex/trusted-advisory-history":false,"codex/agent-action-contract":false,"codex/sdk-lint-repeatability":false,"codex/memoire-integration-verification":false,"codex/memoire-development":false,"codex/memoire-user-audit":false,"codex/memoire-beta":false,"codex/memoire-seller-loop":false,"codex/memoire-follow-through":false,"codex/enexia-modular-shell-v1":false,"codex/enexia-identity-sso-v2":false}},
   "trailingSlash": false,
   "headers": [
     {
@@ -33,6 +33,14 @@
           "key": "Content-Security-Policy",
           "value": "default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client; style-src 'self' 'unsafe-inline' https://accounts.google.com/gsi/style; font-src 'self' data:; img-src 'self' data: blob:; connect-src 'self' https://*.supabase.co wss://*.supabase.co https://accounts.google.com/gsi/; frame-src https://accounts.google.com/gsi/; frame-ancestors 'none'; base-uri 'self'; form-action 'self'; object-src 'none'; worker-src 'self' blob:; manifest-src 'self'; upgrade-insecure-requests"
         }
+      ]
+    },
+    {
+      "source": "/enexia/callback",
+      "headers": [
+        { "key": "Cache-Control", "value": "private, no-store" },
+        { "key": "Referrer-Policy", "value": "no-referrer" },
+        { "key": "X-Robots-Tag", "value": "noindex, nofollow" }
       ]
     },
     {

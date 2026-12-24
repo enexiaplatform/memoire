@@ -75,6 +75,8 @@ self.addEventListener('fetch', (event) => {
   // Never the API. An offline "your digest preferences saved" is a lie, and a
   // replayed authentication response is a security problem, not a convenience.
   if (url.pathname.startsWith('/api/')) return;
+  // A one-time SSO return must never open the offline fallback.
+  if (/^\/enexia\/callback\/?$/i.test(url.pathname)) return;
 
   if (request.mode === 'navigate') {
     event.respondWith(networkFirstShell(request));

@@ -1,3 +1,4 @@
+import { enexiaReturn } from '../auth/enexiaReturn.ts';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import { getActiveWorkspaceScope, NATIVE_WORKSPACE_HEADER } from '../services/activeWorkspaceScope.ts';
 
@@ -27,7 +28,7 @@ export const supabaseAccountClient: SupabaseClient | null = isPipelineSupabaseCo
   ? (globalThis.__memoireSupabaseClient ||= createClient(supabaseUrl, supabaseAnonKey, {
       auth: {
         autoRefreshToken: true,
-        detectSessionInUrl: true,
+        detectSessionInUrl: !enexiaReturn.callback,
         persistSession: true,
         storageKey: 'memoire.supabase.auth',
       },
