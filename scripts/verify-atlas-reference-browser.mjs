@@ -8,8 +8,13 @@ export async function checkAtlasReference(page, base, named) {
   const text = 'atlas:' + workspaceId + ':' + assetId + ':3';
   const title = 'Synthetic comparison sheet';
   let state = 'ready';
+  let workflows = false;
+  let watching = false;
+  let watchState = 'watching';
+  const id = 'dddddddd-aaaa-4444-8111-000000000004';
+  const mutations = [];
   const calls = [];
-  await page.route(/\/api\/commercial\?resource=enexia-(capabilities|resolve|events)$/, async route => {
+  await page.route(/\/api\/commercial\?resource=enexia-(capabilities|resolve|events|workflow)$/, async route => {
     const request = route.request();
     const url = new URL(request.url());
     const action = url.searchParams.get('resource');
@@ -17,8 +22,31 @@ export async function checkAtlasReference(page, base, named) {
     assert.equal(url.origin, new URL(base).origin);
     assert.equal(request.headers().authorization, 'Bearer fixture-token');
     assert.equal(request.headers()['x-memoire-data-workspace'], 'default');
-    if (action === 'enexia-capabilities') return route.fulfill({ json: { enabled: true } });
+    if (action === 'enexia-capabilities') {
+      return route.fulfill({ json: workflows ? { enabled: true, workflows: true } : { enabled: true } });
+    }
     assert.equal(request.method(), 'POST');
+    if (action === 'enexia-workflow') {
+      assert.ok(workflows);
+      const body = request.postDataJSON();
+      if (body.action === 'watch') {
+        assert.deepEqual(body, { action: 'watch', ...reference });
+        mutations.push('watch');
+        watching = true;
+        return route.fulfill({ json: { id } });
+      }
+      if (body.action === 'remove') {
+        assert.deepEqual(body, { action: 'remove', id });
+        mutations.push('remove');
+        watching = false;
+        return route.fulfill({ json: { ok: true } });
+      }
+      assert.deepEqual(body, { action: 'sync' });
+      if (watchState === 'denied') return route.fulfill({ status: 403, json: { error: 'private denial reason' } });
+      const item = watchState === 'unavailable' ? { id, state: 'unavailable' }
+        : { ...reference, id, state: watchState, reviewDate: null };
+      return route.fulfill({ json: { items: watching ? [item, item] : [] } });
+    }
     assert.deepEqual(request.postDataJSON(), action === 'enexia-events' ? { ...reference, after: '0' } : reference);
     if (state === 'denied') return route.fulfill({ status: 403, json: { error: 'private denial reason' } });
     if (action === 'enexia-resolve') {
@@ -60,6 +88,54 @@ export async function checkAtlasReference(page, base, named) {
   assert.doesNotMatch(await panel.innerText(), /private denial reason/);
   await panel.getByRole('button', { name: 'Clear', exact: true }).click();
   assert.equal(await field.inputValue(), '');
+  const list = page.getByRole('region', { name: 'Atlas watches', exact: true });
+  assert.equal(await list.count(), 0);
+  assert.ok(!calls.includes('enexia-workflow'));
+  state = 'ready';
+  workflows = true;
+  await page.reload();
+  const empty = list.getByText(/No watches yet/);
+  await empty.waitFor();
+  const start = async () => {
+    await field.fill(text);
+    await panel.getByRole('button', { name: 'Check reference' }).click();
+    await list.getByRole('button', { name: 'Watch this version' }).click();
+    await list.getByText('Watching', { exact: true }).waitFor();
+    assert.equal(await result.count(), 0);
+  };
+  const refresh = list.getByRole('button', { name: 'Refresh watches' });
+  await start();
+  assert.equal(await list.getByRole('listitem').count(), 1);
+  watchState = 'changed';
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await list.getByText('Version changed').waitFor();
+  await refresh.click();
+  await list.getByText('Version changed').waitFor();
+  assert.equal(await list.getByRole('listitem').count(), 1);
+  assert.ok(await list.evaluate(node => node.scrollWidth <= node.clientWidth));
+  await list.getByRole('button', { name: 'Acknowledge & stop' }).click();
+  await empty.waitFor();
+  watchState = 'watching';
+  await start();
+  await list.getByRole('button', { name: 'Preview version' }).click();
+  await result.waitFor();
+  assert.equal(await field.inputValue(), text);
+  watchState = 'unavailable';
+  await refresh.click();
+  await list.getByText('Reference unavailable').waitFor();
+  assert.equal(await result.count(), 0);
+  assert.equal(await list.getByRole('button', { name: 'Preview version' }).count(), 0);
+  assert.doesNotMatch(await list.innerText(), /bbbbbbbb|Version 3/);
+  watchState = 'denied';
+  await refresh.click();
+  await list.getByText(/Could not verify your watches/).waitFor();
+  assert.doesNotMatch(await list.innerText(), /bbbbbbbb|Version 3|private denial reason/);
+  watchState = 'unavailable';
+  await refresh.click();
+  await list.getByRole('button', { name: 'Stop watching' }).click();
+  await empty.waitFor();
+  assert.deepEqual(mutations, ['watch', 'remove', 'watch', 'remove']);
+  console.log('Atlas watch opt-in, refresh, deduplication, scoped removal and revoked access verified.');
   const history = await page.evaluate(() => JSON.stringify([localStorage, sessionStorage, location.href, window.history.state]));
   assert.ok(!history.includes(title) && !history.includes(assetId));
   console.log('Atlas version, focus invalidation, access denial and in-memory preview verified.');

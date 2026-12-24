@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { AtlasWatchList } from './AtlasWatchList';
 import { BookOpen } from 'lucide-react';
 import { useAuthContext } from '../../auth/authContext';
 import { useDemoWorkspaceMode } from '../../hooks/useDemoWorkspaceMode';
@@ -9,7 +10,7 @@ import { atlasReader, parseReference, reviewDeadline, type AtlasSummary } from '
 export function AtlasReferencePanel() {
   const { user, session, loading } = useAuthContext();
   const demo = useDemoWorkspaceMode();
-  const [approved, approve] = useState<typeof session>(null);
+  const [approved, approve] = useState<{ session: typeof session; workflows: boolean } | null>(null);
   // Named workspaces have a different data owner. They cannot use a personal grant.
   const eligible = !loading && !demo && !getActiveWorkspaceScope() && session?.user.id === user?.id;
   useEffect(() => {
@@ -22,27 +23,28 @@ export function AtlasReferencePanel() {
       controller.abort();
       approve(null);
     }, ttl);
-    void atlasReader(session.access_token, controller.signal).enabled()
-      .then(enabled => { if (enabled && !controller.signal.aborted) approve(session); })
+    void atlasReader(session.access_token, controller.signal).capabilities()
+      .then(({ enabled, workflows }) => { if (enabled && !controller.signal.aborted) approve({ session, workflows }); })
       .catch(() => { /* A disabled or unavailable integration leaves the Vault unchanged. */ });
     return () => { controller.abort(); window.clearTimeout(expiry); };
   }, [eligible, session]);
 
   // Gate rendering synchronously on the current session, including token rotation.
-  if (!eligible || !session || approved !== session) return null;
-  return <Reader token={session.access_token} />;
+  if (!eligible || !session || approved?.session !== session) return null;
+  return <Reader token={session.access_token} workflows={approved.workflows} />;
 }
 
 type Status = 'empty' | 'invalid' | 'checking' | 'unavailable' | 'changed' | 'expired' | AtlasSummary;
 
-function Reader({ token }: { token: string }) {
+function Reader({ token, workflows }: { token: string; workflows: boolean }) {
   const [text, setText] = useState('');
   const [status, setStatus] = useState<Status>('empty');
   const current = useRef<AbortController | null>(null);
   const resolved = typeof status === 'object';
-  const check = useCallback(async () => {
+  const check = useCallback(async (value = text) => {
     current.current?.abort();
-    const reference = parseReference(text);
+    setText(value);
+    const reference = parseReference(value);
     if (!reference) { setStatus('invalid'); return; }
     const controller = new AbortController();
     current.current = controller;
@@ -63,14 +65,18 @@ function Reader({ token }: { token: string }) {
     setStatus('empty');
   }
 
+  const clear = useCallback(() => {
+    current.current?.abort();
+    setText('');
+    setStatus('empty');
+  }, []);
   useEffect(() => {
-    const clear = () => reset('');
     window.addEventListener('pagehide', clear);
     return () => {
       current.current?.abort();
       window.removeEventListener('pagehide', clear);
     };
-  }, []);
+  }, [clear]);
 
   useEffect(() => {
     if (typeof status !== 'object') return;
@@ -115,6 +121,8 @@ function Reader({ token }: { token: string }) {
           </div>
         )}
       </div>
+      {workflows && <AtlasWatchList token={token} preview={resolved ? parseReference(text) : null} clearPreview={clear}
+        openPreview={pin => void check(['atlas', pin.workspaceId, pin.assetId, pin.version].join(':'))} />}
     </section>
   );
 }

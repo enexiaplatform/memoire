@@ -1,5 +1,6 @@
 import { uuid, validateInput } from '../enexia/contracts.mjs';
 import { createExchange } from '../enexia/exchange.mjs';
+import { workflowInput, runWorkflow, workflowStoreKey } from './_enexiaWorkflow.js';
 import { configuredEnexia, membership } from './_enexiaAuth.js';
 import { enforceRateLimit, rateLimitExceeded } from './_rateLimit.js';
 
@@ -13,7 +14,7 @@ function inputFor(operation, body) {
   } catch { return null; }
 }
 
-// Browser inputs describe one pinned reference only. The authenticated principal,
+// Browser inputs describe a reference or a personal watch. The authenticated principal,
 // active organization and permitted destination are resolved anew on every read.
 export function createEnexiaExchangeHandler({
   env = process.env, fetchImpl = fetch, exchangeFactory = createExchange,
@@ -26,9 +27,11 @@ export function createEnexiaExchangeHandler({
     const resource = req.query?.resource;
     const probe = resource === 'enexia-capabilities';
     const unavailable = () => probe ? res.status(200).json({ enabled: false }) : fail(404);
-    if (!probe && resource !== 'enexia-resolve' && resource !== 'enexia-events') return fail(404);
+    const workflow = resource === 'enexia-workflow';
+    const workflowsEnabled = env.ENEXIA_WORKFLOWS_ENABLED === 'true';
+    if (!probe && !workflow && resource !== 'enexia-resolve' && resource !== 'enexia-events') return fail(404);
     if (req.method !== (probe ? 'GET' : 'POST')) return fail(405);
-    if (env.ENEXIA_EXCHANGE_ENABLED !== 'true') return unavailable();
+    if (env.ENEXIA_EXCHANGE_ENABLED !== 'true' || (workflow && !workflowsEnabled)) return unavailable();
     if (Object.keys(req.query).length !== 1) return fail(400);
 
     let settings;
@@ -54,7 +57,7 @@ export function createEnexiaExchangeHandler({
     if (!token) return fail(401);
     const operation = resource === 'enexia-events' ? 'events' : 'resolve';
     if (!probe && !/^application\/json(?:\s*;|$)/i.test(headers['content-type'] || '')) return fail(415);
-    const input = probe ? null : inputFor(operation, req.body);
+    const input = probe ? null : workflow ? workflowInput(req.body) : inputFor(operation, req.body);
     if (!probe && !input) return fail(400);
 
     let session;
@@ -69,12 +72,21 @@ export function createEnexiaExchangeHandler({
       if (!organizations.some(org => org.id === organizationId && org.providerId === providerId
           && org.apps.includes('memoire') && org.apps.includes('atlas'))) return unavailable();
       if (!await membership(issuer, apiKey, session, fetchImpl)) return fail(403);
+      const routes = JSON.parse(env.ENEXIA_EXCHANGE_ROUTES);
       const exchange = exchangeFactory({
-        app: 'memoire', origin, issuer, organizations, fetchImpl, ssoSecret: env.ENEXIA_SSO_SECRET,
-        routes: JSON.parse(env.ENEXIA_EXCHANGE_ROUTES),
+        app: 'memoire', origin, issuer, organizations, fetchImpl, workflowsEnabled, ssoSecret: env.ENEXIA_SSO_SECRET,
+        routes,
       });
       if (!exchange.supports(principal)) return unavailable();
-      if (probe) return res.status(200).json({ enabled: true });
+      if (probe || workflow) {
+        const storeKey = workflowsEnabled && workflowStoreKey(env, organizationId, routes);
+        const allowed = storeKey && exchange.canWatch(principal);
+        if (probe) return res.status(200).json(allowed ? { enabled: true, workflows: true } : { enabled: true });
+        if (!allowed) return unavailable();
+        const result = await runWorkflow(input, { exchange, principal, session, issuer, apiKey, fetchImpl, storeKey });
+        if (result.status !== 200) return fail(result.status);
+        return res.status(200).json(result.data);
+      }
       // Only the authenticated and contract-checked projection may leave this adapter.
       const data = await exchange.call(operation, principal, input);
       return res.status(200).json(data);

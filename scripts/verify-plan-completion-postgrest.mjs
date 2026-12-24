@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { verifyWatches } from './verify-enexia-watches-postgrest.mjs';
 import { createHash, createHmac, randomUUID } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { readFileSync, readdirSync } from 'node:fs';
@@ -46,6 +47,11 @@ sql(`
     WHERE workspace_id='${firstBook}';
 `);
 
+// Install the opt-in Enexia schema only in this disposable CI database.
+if (!sql("select to_regclass('public.organization_memberships')"))
+  sql(readFileSync('scripts/staging/enexia-membership-bootstrap.sql', 'utf8'));
+sql(readFileSync('scripts/staging/enexia-reference-watches.sql', 'utf8'));
+
 execFileSync('docker', [
   'run', '-d', '--name', 'plan-completion-postgrest', '--network', 'host',
   '-e', 'PGRST_DB_URI=postgres://authenticator:fixture@127.0.0.1:55432/postgres',
@@ -54,9 +60,9 @@ execFileSync('docker', [
   'postgrest/postgrest:v13.0.7',
 ], { stdio: 'inherit', env: process.env });
 
-function jwt(role, sub, sessionId) {
+function jwt(role, sub, sessionId, claims = {}) {
   const encode = value => Buffer.from(JSON.stringify(value)).toString('base64url');
-  const data = encode({ alg: 'HS256', typ: 'JWT' }) + '.' + encode({ role, sub, session_id: sessionId, exp: Math.floor(Date.now() / 1000) + 600 });
+  const data = encode({ alg: 'HS256', typ: 'JWT' }) + '.' + encode({ ...claims, role, sub, session_id: sessionId, exp: Math.floor(Date.now() / 1000) + 600 });
   return data + '.' + createHmac('sha256', secret).update(data).digest('base64url');
 }
 const service = jwt('service_role', actor);
@@ -299,3 +305,5 @@ assert.equal(savedDecisions.length, 1);
 assert.equal(savedDecisions[0].label, attempts[decisions.findIndex(row => row.data === 'created')].label);
 assert.equal(savedDecisions[0].completion_status, 'planned');
 console.log('Concurrent quote saves created exactly one follow-up in the selected workspace.');
+
+await verifyWatches({ sql, jwt, endpoint, actor, stranger, session });
