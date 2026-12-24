@@ -14,6 +14,12 @@ export type AtlasSummary = {
   title: string; domain: string; assetType: string; evidenceCount: number; reviewDate: string | null;
 };
 
+// The Atlas wire date is inclusive through the end of that UTC day.
+// Compare instants so the operator's time zone cannot extend a preview.
+export function reviewDeadline(reviewDate: string | null) {
+  return reviewDate === null ? Infinity : Date.parse(reviewDate + 'T23:59:59.999Z') + 1;
+}
+
 function summary(data: unknown): AtlasSummary {
   if (!data || typeof data !== 'object') throw new Error('Invalid Atlas reply');
   const { title, domain, assetType, evidenceCount, reviewDate } = data as Partial<AtlasSummary>;
@@ -22,7 +28,7 @@ function summary(data: unknown): AtlasSummary {
     || typeof evidenceCount !== 'number'
     || !Number.isSafeInteger(evidenceCount) || evidenceCount < 1 || evidenceCount > 2147483647
     || (reviewDate !== null && (typeof reviewDate !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(reviewDate)
-      || reviewDate < new Date().toISOString().slice(0, 10)
+      || Date.now() >= reviewDeadline(reviewDate)
       || !Number.isFinite(Date.parse(reviewDate)) || new Date(reviewDate).toISOString().slice(0, 10) !== reviewDate))) {
     throw new Error('Invalid Atlas reply');
   }

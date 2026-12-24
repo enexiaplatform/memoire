@@ -64,3 +64,13 @@ test('No event request follows an aborted lookup, even if the first response fin
   await assert.rejects(reader.read(reference));
   assert.equal(count, 1);
 });
+
+test('An Atlas review expires at the UTC boundary even across a local date change', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2030-07-01T23:59:59.999Z') });
+  const item = { ...metadata, reviewDate: '2030-07-01' };
+  const replies = [item, current, item];
+  const reader = atlasReader('fixture', new AbortController().signal, async () => Response.json(replies.shift()));
+  assert.deepEqual(await reader.read(reference), item);
+  t.mock.timers.tick(1);
+  await assert.rejects(reader.read(reference), /Invalid Atlas reply/);
+});

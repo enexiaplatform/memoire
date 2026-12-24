@@ -4,7 +4,7 @@ import { useAuthContext } from '../../auth/authContext';
 import { useDemoWorkspaceMode } from '../../hooks/useDemoWorkspaceMode';
 import { supabaseAccountClient } from '../../lib/supabaseClient';
 import { getActiveWorkspaceScope } from '../../services/activeWorkspaceScope';
-import { atlasReader, parseReference, type AtlasSummary } from './atlasReference';
+import { atlasReader, parseReference, reviewDeadline, type AtlasSummary } from './atlasReference';
 
 export function AtlasReferencePanel() {
   const { user, session, loading } = useAuthContext();
@@ -49,7 +49,9 @@ function Reader({ token }: { token: string }) {
     setStatus('checking');
     try {
       const result = await atlasReader(token, controller.signal).read(reference);
-      if (!controller.signal.aborted) setStatus(result ?? 'changed');
+      if (controller.signal.aborted) return;
+      if (result && Date.now() >= reviewDeadline(result.reviewDate)) setStatus('expired');
+      else setStatus(result ?? 'changed');
     } catch {
       if (!controller.signal.aborted) setStatus('unavailable');
     }
@@ -71,12 +73,13 @@ function Reader({ token }: { token: string }) {
   }, []);
 
   useEffect(() => {
-    if (!resolved) return;
+    if (typeof status !== 'object') return;
     const refresh = () => { void check(); };
     window.addEventListener('focus', refresh);
-    const timer = window.setTimeout(() => setStatus('expired'), 60000);
+    const lifetime = Math.min(60000, reviewDeadline(status.reviewDate) - Date.now());
+    const timer = window.setTimeout(() => setStatus('expired'), Math.max(0, lifetime));
     return () => { window.clearTimeout(timer); window.removeEventListener('focus', refresh); };
-  }, [resolved, check]);
+  }, [status, check]);
 
   return (
     <section aria-label="Atlas reference" className="space-y-3 rounded-xl border border-line bg-white p-4 shadow-sm">
