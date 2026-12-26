@@ -111,7 +111,8 @@ export function atlasReader(token: string, signal: AbortSignal, send = fetch) {
   async function capabilities() {
     const data = await request('capabilities');
     const enabled = data?.enabled === true;
-    return { enabled, workflows: enabled && data.workflows === true };
+    const workflows = enabled && data.workflows === true;
+    return { enabled, workflows, ...(workflows && data.activity === true ? { activity: true } : {}) };
   }
 
   return {

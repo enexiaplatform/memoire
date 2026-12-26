@@ -15,7 +15,7 @@ const here = new URL('../../', import.meta.url);
 const atlas = new URL('.local/enexia-atlas/', here);
 const git = (root, ...args) => execFileSync('git', args, { cwd: fileURLToPath(root), encoding: 'utf8' }).trim();
 const sha = git(atlas, 'rev-parse', 'HEAD');
-assert.equal(sha, 'e63fa215e04cbcadc74761ad6eb94d3f2072143a', 'Update the pilot binding with the reviewed Atlas commit');
+assert.equal(sha, 'dd238b7a4bb5760e84fa0548e3876d623ff4b432', 'Update the pilot binding with the reviewed Atlas commit');
 assert.equal(git(atlas, 'status', '--porcelain', '--untracked-files=no'), '');
 const release = checkRelease(here);
 assert.deepEqual(checkRelease(atlas), release);
@@ -142,8 +142,17 @@ async function login(index, send) {
   assert.equal(providers[index].prompts(), 1);
   assert.deepEqual(providers[index].redirects, [origin + '/enexia/callback', pilot.origin + '/api/enexia/callback']);
   const reader = atlasReader(session.access_token, new AbortController().signal, send);
-  assert.deepEqual(await reader.capabilities(), { enabled: true, workflows: true });
-  return { reader, me };
+  assert.deepEqual(await reader.capabilities(), { enabled: true, workflows: true, activity: true });
+  const center = (body = { action: 'inbox' }) => send('/api/commercial?resource=enexia-center', {
+    method: 'POST', headers: { authorization: 'Bearer ' + session.access_token, 'content-type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  const atlasInbox = (body = { action: 'inbox', workspaceId: teams[index].pin.workspaceId }) =>
+    pilot.send(pilot.origin + '/api/enexia/inbox', {
+      method: 'POST', headers: { cookie, origin: pilot.origin, 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+  return { reader, me, center, atlasInbox };
 }
 
 try {
@@ -191,19 +200,51 @@ try {
   assert.notEqual(a.id, b.id);
   await south.reader.workflow({ action: 'remove', id: a.id });
   assert.deepEqual(await sync(north), [a]);
+  const read = { action: 'read', ...teams[0].pin, kind: 'due' };
+  const beforeRead = calls;
+  assert.equal((await south.center(read)).status, 404);
+  assert.equal((await north.center({ ...read, assetId: randomUUID() })).status, 404);
+  assert.equal((await north.center({ ...read, source: 'atlas' })).status, 400);
+  assert.equal(calls, beforeRead, 'Unwatched or foreign pin contacted Atlas');
+  const feed = async load => {
+    const response = await load();
+    assert.equal(response.status, 200);
+    return response.json();
+  };
+  const [notice] = (await feed(north.center)).items;
+  assert.equal(notice.state, 'due');
+  assert.deepEqual(notice.reads, []);
+  assert.equal((await north.center(read)).status, 200);
+  assert.equal((await north.center(read)).status, 200);
+  const [seen] = (await feed(north.atlasInbox)).items;
+  assert.equal(seen.reads.length, 1);
+  assert.equal(seen.reads[0].source, 'memoire');
+  assert.deepEqual((await feed(north.center)).items, [seen]);
+  assert.deepEqual((await feed(south.center)).items[0].reads, []);
   await teams[0].withdraw();
+  const [changed] = (await feed(north.center)).items;
+  assert.equal(changed.state, 'changed');
+  assert.equal(changed.title, null);
+  assert.deepEqual(changed.reads, seen.reads);
+  assert.equal((await north.atlasInbox({ ...read, kind: 'changed' })).status, 200);
+  const receipts = (await feed(north.center)).items[0].reads;
+  assert.equal(receipts.find(r => r.kind === 'changed').source, 'atlas');
+  console.log('PASS scoped activity, idempotent reads, withdrawal and two-way synchronization');
   await assert.rejects(north.reader.read(teams[0].pin));
   assert.deepEqual(await sync(north), [{ ...a, state: 'changed', reviewDate: null }]);
   assert.deepEqual(await sync(south), [b]);
   await teams[0].revokePerson();
+  assert.deepEqual(await feed(north.center), { items: [], partial: true });
   assert.equal((await north.me()).status, 401);
   assert.deepEqual(await sync(north), [{ id: a.id, state: 'unavailable' }]);
   await teams[1].revokeConsumer();
+  assert.deepEqual(await feed(south.center), { items: [], partial: true });
   assert.equal((await south.me()).status, 200);
   assert.deepEqual(await sync(south), [{ id: b.id, state: 'unavailable' }]);
   assert.deepEqual(await south.reader.workflow({ action: 'remove', id: b.id }), []);
   const before = calls;
   await store.revokeMember(0);
+  assert.equal((await north.center()).status, 403);
   await assert.rejects(sync(north));
   assert.equal(calls, before, 'Revoked membership contacted Atlas');
   const off = client({ ...env, VERCEL_ENV: 'production' });

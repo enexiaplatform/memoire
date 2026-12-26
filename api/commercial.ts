@@ -23,7 +23,7 @@ export default function handler(req: any, res: any) {
     res.setHeader('Cache-Control', 'no-store');
     return res.status(503).json({ status: 'staging_scope_unavailable' });
   }
-  if (['enexia-capabilities', 'enexia-resolve', 'enexia-events', 'enexia-workflow'].includes(req.query?.resource)) {
+  if (['enexia-capabilities', 'enexia-resolve', 'enexia-events', 'enexia-workflow', 'enexia-center'].includes(req.query?.resource)) {
     return enexiaExchange(req, res);
   }
   if (['enexia-directory', 'enexia-start', 'enexia-exchange'].includes(req.query?.resource)) {

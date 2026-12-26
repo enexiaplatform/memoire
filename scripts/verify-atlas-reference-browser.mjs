@@ -10,11 +10,13 @@ export async function checkAtlasReference(page, base, named) {
   let state = 'ready';
   let workflows = false;
   let watching = false;
+  let read = false;
+  let denied = false;
   let watchState = 'watching';
   const id = 'dddddddd-aaaa-4444-8111-000000000004';
   const mutations = [];
   const calls = [];
-  await page.route(/\/api\/commercial\?resource=enexia-(capabilities|resolve|events|workflow)$/, async route => {
+  await page.route(/\/api\/commercial\?resource=enexia-(capabilities|resolve|events|workflow|center)$/, async route => {
     const request = route.request();
     const url = new URL(request.url());
     const action = url.searchParams.get('resource');
@@ -23,9 +25,24 @@ export async function checkAtlasReference(page, base, named) {
     assert.equal(request.headers().authorization, 'Bearer fixture-token');
     assert.equal(request.headers()['x-memoire-data-workspace'], 'default');
     if (action === 'enexia-capabilities') {
-      return route.fulfill({ json: workflows ? { enabled: true, workflows: true } : { enabled: true } });
+      return route.fulfill({ json: workflows ? { enabled: true, workflows: true, activity: true } : { enabled: true } });
     }
     assert.equal(request.method(), 'POST');
+    if (action === 'enexia-center') {
+      assert.ok(workflows);
+      const body = request.postDataJSON();
+      if (denied) return route.fulfill({ status: 403, json: { error: 'private denial reason' } });
+      if (body.action === 'read') {
+        assert.deepEqual(body, { ...reference, action: 'read', kind: 'changed' });
+        read = true;
+        return route.fulfill({ json: { ok: true } });
+      }
+      assert.deepEqual(body, { action: 'inbox' });
+      const item = { ...reference, title: null, state: 'changed', reviewDate: null,
+        releasedAt: '2026-01-01T00:00:00.000Z', changedAt: '2026-01-02T00:00:00.000Z',
+        reads: read ? [{ kind: 'changed', at: '2026-01-03T00:00:00.000Z', source: 'memoire' }] : [] };
+      return route.fulfill({ json: { items: watching ? [item] : [], partial: false } });
+    }
     if (action === 'enexia-workflow') {
       assert.ok(workflows);
       const body = request.postDataJSON();
@@ -106,6 +123,25 @@ export async function checkAtlasReference(page, base, named) {
   const refresh = list.getByRole('button', { name: 'Refresh watches' });
   await start();
   assert.equal(await list.getByRole('listitem').count(), 1);
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await page.getByRole('button', { name: 'Notifications · 1 unread' }).click();
+  const center = page.getByRole('dialog', { name: 'Activity center' });
+  await center.getByRole('button', { name: 'Mark as read' }).click();
+  await center.getByText('Read', { exact: true }).waitFor();
+  assert.ok(read && watching);
+  await center.getByRole('button', { name: 'Activity', exact: true }).click();
+  await center.getByText('Memoire · Read · Version changed').waitFor();
+  assert.equal(await center.getByRole('listitem').count(), 3);
+  assert.ok(await center.evaluate(node => node.scrollWidth <= node.clientWidth));
+  denied = true;
+  await center.getByRole('button', { name: 'Refresh', exact: true }).click();
+  await center.getByText(/Unable to verify activity/).waitFor();
+  assert.equal(await center.getByRole('listitem').count(), 0);
+  assert.doesNotMatch(await center.innerText(), /private denial reason/);
+  await page.keyboard.press('Escape');
+  await center.waitFor({ state: 'hidden' });
+  denied = false;
+  console.log('Activity center unread count, personal receipt, timeline and revocation verified.');
   watchState = 'changed';
   await page.evaluate(() => window.dispatchEvent(new Event('focus')));
   await list.getByText('Version changed').waitFor();

@@ -1,3 +1,4 @@
+import { MemoireCenter } from '../../features/vault/MemoireCenter';
 import { WorkspaceSwitcher } from '../../features/workspaces/WorkspaceSwitcher';
 import { useEffect, useState } from 'react';
 import { useAuthContext } from '../../auth/authContext';
@@ -105,6 +106,7 @@ export function TopNav({ onOpenMenu }: { onOpenMenu: () => void }) {
           * aside for it. An unhealthy one never does: "your records are not
           * reaching the cloud" outranks anything a page has to say.
           */}
+        <MemoireCenter />
         <WorkspaceSwitcher />
         <DataModePill
           compact

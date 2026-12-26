@@ -4,7 +4,7 @@ import test from 'node:test';
 import { configuredEnexia } from '../../api/_enexiaAuth.js';
 import { createEnexiaExchangeHandler } from '../../api/_enexiaExchange.js';
 import { createExchange } from '../../enexia/exchange.mjs';
-import { workflowId } from '../../enexia/workflows.mjs';
+import { activityId, workflowId } from '../../enexia/workflows.mjs';
 import { fixture } from '../../scripts/enexia-idp-fixture.mjs';
 
 const ref = 'enexiaidentitytestxx';
@@ -13,13 +13,13 @@ const atlasOrigin = 'https://atlas-staging.example.test';
 const secret = () => randomBytes(32).toString('base64url');
 const sync = { action: 'sync' };
 
-async function rehearsal() {
+async function rehearsal(center = false) {
   const issuer = 'https://' + ref + '.supabase.co';
   const apiKey = 'sb_publishable_fixture';
   const org = { id: randomUUID(), providerId: randomUUID(), localId: randomUUID(),
     apps: ['memoire', 'atlas'], name: 'Example' };
   const route = { organizationId: org.id, workspaceId: randomUUID(), atlasOrigin,
-    consumerId: randomUUID(), consumerKey: secret(), secret: secret(), workflows: [workflowId] };
+    consumerId: randomUUID(), consumerKey: secret(), secret: secret(), workflows: center ? [workflowId, activityId] : [workflowId] };
   const storeKey = secret();
   const env = {
     ENEXIA_WORKFLOW_STORE_KEYS: JSON.stringify({ [org.id]: storeKey }),
@@ -112,7 +112,8 @@ async function rehearsal() {
   const handler = createEnexiaExchangeHandler({ env, fetchImpl });
   const remoteAddress = randomUUID();
   async function call(body, person = first, headers = {}, method = body ? 'POST' : 'GET') {
-    const req = { query: { resource: body ? 'enexia-workflow' : 'enexia-capabilities' }, method, body,
+    const req = { query: { resource: ['inbox', 'read'].includes(body?.action)
+      ? 'enexia-center' : body ? 'enexia-workflow' : 'enexia-capabilities' }, method, body,
       headers: { host: new URL(origin).host, origin, 'content-type': 'application/json',
         'x-real-ip': remoteAddress, authorization: 'Bearer ' + person.session.accessToken, ...headers } };
     const result = { headers: {} };
@@ -235,4 +236,27 @@ test('five local watches maximum and invalid RPC output fails before fan-out', a
   trace.malformed = [row];
   assert.equal((await call({ action: 'watch', ...pin() })).status, 502);
   assert.equal((await call({ action: 'remove', id: row.id })).status, 502);
+});
+
+test('activity never relays an unwatched pin or exposes another viewer’s subscriptions', async () => {
+  const disabled = await rehearsal();
+  const inbox = { action: 'inbox' };
+  assert.equal((await disabled.call(inbox)).status, 404);
+  assert.equal(disabled.trace.rpc.length, 0);
+  const { call, first, second, pin, trace } = await rehearsal(true);
+  assert.equal((await call()).data.activity, true);
+  const watched = pin();
+  const read = { action: 'read', ...watched, kind: 'due' };
+  assert.equal((await call({ action: 'watch', ...watched })).status, 200);
+  const before = trace.atlas.length;
+  assert.equal((await call(read, second)).status, 404);
+  assert.equal((await call({ ...read, version: 3 })).status, 404);
+  assert.equal((await call({ ...read, kind: 'watching' })).status, 400);
+  assert.equal((await call({ ...read, source: 'atlas' })).status, 400);
+  assert.deepEqual((await call(inbox, second)).data, { items: [], partial: false });
+  assert.equal((await call(inbox, first, { 'x-memoire-data-workspace': randomUUID() })).status, 403);
+  first.member = false;
+  assert.equal((await call(inbox)).status, 403);
+  assert.equal((await call(read)).status, 403);
+  assert.equal(trace.atlas.length, before);
 });

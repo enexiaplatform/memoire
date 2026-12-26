@@ -30,6 +30,7 @@ export function AtlasWatchList({ token, preview, clearPreview, openPreview }: Pr
       if (controller.signal.aborted) return;
       if (command.action === 'watch' || rows.some(row => row.state === 'unavailable')) clearPreview();
       setSnapshot(rows);
+      if (command.action !== 'sync') window.dispatchEvent(new Event('enexia-watches'));
     } catch (error) {
       if (controller.signal.aborted) return;
       clearPreview();

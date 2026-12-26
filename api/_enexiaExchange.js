@@ -1,4 +1,4 @@
-import { uuid, validateInput } from '../enexia/contracts.mjs';
+import { activityId, uuid, validateInput } from '../enexia/contracts.mjs';
 import { createExchange } from '../enexia/exchange.mjs';
 import { workflowInput, runWorkflow, workflowStoreKey } from './_enexiaWorkflow.js';
 import { configuredEnexia, membership } from './_enexiaAuth.js';
@@ -27,7 +27,8 @@ export function createEnexiaExchangeHandler({
     const resource = req.query?.resource;
     const probe = resource === 'enexia-capabilities';
     const unavailable = () => probe ? res.status(200).json({ enabled: false }) : fail(404);
-    const workflow = resource === 'enexia-workflow';
+    const center = resource === 'enexia-center';
+    const workflow = center || resource === 'enexia-workflow';
     const workflowsEnabled = env.ENEXIA_WORKFLOWS_ENABLED === 'true';
     if (!probe && !workflow && resource !== 'enexia-resolve' && resource !== 'enexia-events') return fail(404);
     if (req.method !== (probe ? 'GET' : 'POST')) return fail(405);
@@ -57,7 +58,7 @@ export function createEnexiaExchangeHandler({
     if (!token) return fail(401);
     const operation = resource === 'enexia-events' ? 'events' : 'resolve';
     if (!probe && !/^application\/json(?:\s*;|$)/i.test(headers['content-type'] || '')) return fail(415);
-    const input = probe ? null : workflow ? workflowInput(req.body) : inputFor(operation, req.body);
+    const input = probe ? null : workflow ? workflowInput(req.body, center) : inputFor(operation, req.body);
     if (!probe && !input) return fail(400);
 
     let session;
@@ -81,8 +82,10 @@ export function createEnexiaExchangeHandler({
       if (probe || workflow) {
         const storeKey = workflowsEnabled && workflowStoreKey(env, organizationId, routes);
         const allowed = storeKey && exchange.canWatch(principal);
-        if (probe) return res.status(200).json(allowed ? { enabled: true, workflows: true } : { enabled: true });
-        if (!allowed) return unavailable();
+        const activity = allowed && exchange.canWatch(principal, undefined, activityId);
+        if (probe) return res.status(200).json(allowed
+          ? { enabled: true, workflows: true, ...(activity ? { activity: true } : {}) } : { enabled: true });
+        if (!allowed || (center && !activity)) return unavailable();
         const result = await runWorkflow(input, { exchange, principal, session, issuer, apiKey, fetchImpl, storeKey });
         if (result.status !== 200) return fail(result.status);
         return res.status(200).json(result.data);
