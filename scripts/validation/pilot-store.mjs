@@ -1,0 +1,111 @@
+// Run after verify-plan-completion-postgrest.mjs, in the same disposable job.
+// Neither a database URL nor a hosted Supabase client is accepted here.
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { createHash, createHmac, randomBytes, randomUUID } from 'node:crypto';
+import { uuid, workflowId } from '../../enexia/contracts.mjs';
+import { directory } from '../../enexia/identity.mjs';
+
+const endpoint = 'http://127.0.0.1:3300';
+const fixtureSecret = 'local-plan-fixture-only-secret-for-ci-postgrest';
+
+function disposableDatabase() {
+  const id = process.env.PLAN_TEST_PG_CONTAINER;
+  assert.ok(/^[a-f0-9]{64}$/.test(id), 'Expected the plan test service container ID');
+  const docker = (args, input) => execFileSync('docker', ['--host=unix:///var/run/docker.sock', ...args], {
+    encoding: 'utf8', timeout: 15000, input, stdio: 'pipe',
+  });
+  const [pg, rest] = JSON.parse(docker(['container', 'inspect', id, 'plan-completion-postgrest']));
+  assert.ok(pg.Id === id && pg.State.Running && /^(docker\.io\/)?pgvector\/pgvector:pg16$/.test(pg.Config.Image));
+  assert.ok(pg.Config.Env.includes('POSTGRES_PASSWORD=fixture'));
+  assert.ok(pg.NetworkSettings.Ports['5432/tcp']?.some(port => port.HostPort === '55432'));
+  assert.ok(rest.State.Running && rest.Config.Image === 'postgrest/postgrest:v13.0.7');
+  assert.equal(rest.HostConfig.NetworkMode, 'host');
+  for (const setting of [
+    'PGRST_SERVER_PORT=3300', 'PGRST_DB_URI=postgres://authenticator:fixture@127.0.0.1:55432/postgres',
+    'PGRST_JWT_SECRET=' + fixtureSecret,
+  ]) assert.ok(rest.Config.Env.includes(setting), 'Expected the local plan PostgREST fixture');
+  return source => docker(['exec', '-i', id, 'psql', '-X', '-U', 'postgres', '-d', 'postgres',
+    '-v', 'ON_ERROR_STOP=1', '-qAt'], 'begin;\n' + source + '\ncommit;\n').trim();
+}
+
+function signFixture(issuer, { userId, providerId, sessionId }) {
+  const iat = Math.floor(Date.now() / 1000);
+  const encode = value => Buffer.from(JSON.stringify(value)).toString('base64url');
+  const payload = encode({
+    iss: issuer + '/auth/v1', sub: userId, role: 'authenticated', aud: 'authenticated',
+    session_id: sessionId, is_anonymous: false, iat, exp: iat + 600,
+    amr: [{ method: 'sso/saml', provider: providerId, timestamp: iat }],
+  });
+  const data = encode({ alg: 'HS256', typ: 'JWT' }) + '.' + payload;
+  return data + '.' + createHmac('sha256', fixtureSecret).update(data).digest('base64url');
+}
+
+export async function prepareStore({ teams, organizations, issuer }) {
+  const origin = new URL(issuer);
+  assert.ok(origin.origin === issuer && origin.protocol === 'https:');
+  assert.equal(teams.length, organizations.length);
+  const entries = organizations.map(({ id, name, providerId, apps }) =>
+    ({ id, name, providerId, apps, localId: randomUUID() }));
+  assert.equal(directory('memoire', entries).size, entries.length);
+  const records = entries.map(({ id, localId, providerId }, index) => {
+    const { route } = teams[index];
+    assert.equal(route.organizationId, id);
+    const key = randomBytes(32).toString('base64url');
+    return {
+      id, localId, providerId, key, digest: createHash('sha256').update(key).digest('hex'),
+      userId: uuid(organizations[index].userId), workspaceId: uuid(route.workspaceId), sessionId: randomUUID(),
+    };
+  });
+  const users = [...new Set(records.map(row => row.userId))];
+  const tokens = records.map(record => signFixture(issuer, record));
+  const sql = disposableDatabase();
+  // Strict UUIDs, generated identifiers and hex digests only. All inserts commit together.
+  sql(users.map(userId => `insert into auth.users(id,email) values ('${userId}','${userId}@example.test');`).join('\n')
+    + records.map(({ localId, userId, sessionId, providerId, workspaceId, digest }) => `
+      insert into auth.sessions(id,user_id) values ('${sessionId}','${userId}');
+      insert into public.organization_memberships(org_id,user_id,role) values ('${localId}','${userId}','member');
+      insert into enexia_private.organizations(org_id,provider_id,store_key_sha256)
+        values ('${localId}','${providerId}',decode('${digest}','hex'));
+      insert into enexia_private.routes(org_id,provider_id,workflow_id,workspace_id)
+        values ('${localId}','${providerId}','${workflowId}','${workspaceId}');
+    `).join('\n'));
+
+  let closed = false;
+  return {
+    organizations: entries,
+    storeKeys: Object.fromEntries(records.map(({ id, key }) => [id, key])),
+    tokenFor(index) {
+      assert.ok(!closed && Number.isInteger(index) && tokens[index]);
+      return tokens[index];
+    },
+    async revokeMember(index) {
+      assert.ok(!closed && Number.isInteger(index) && records[index]);
+      const { localId, userId } = records[index];
+      assert.equal(sql(`delete from public.organization_memberships
+        where org_id='${localId}' and user_id='${userId}' returning 1;`), '1');
+    },
+    async send(url, options = {}) {
+      const target = new URL(url);
+      assert.ok(!closed && target.origin === issuer && !target.username && !target.password && !target.hash);
+      const method = options.method ?? 'GET';
+      const read = method === 'GET' && target.pathname === '/rest/v1/organization_memberships';
+      const write = method === 'POST' && target.pathname === '/rest/v1/rpc/enexia_reference_watches' && !target.search;
+      assert.ok(read || write, 'Unexpected pilot database operation');
+      const local = read ? '/organization_memberships' + target.search : '/rpc/enexia_reference_watches';
+      return fetch(endpoint + local, {
+        method, headers: options.headers, body: options.body, redirect: 'error', cache: 'no-store',
+        signal: options.signal ?? AbortSignal.timeout(6000),
+      });
+    },
+    async cleanUp() {
+      if (closed) return;
+      sql(records.map(({ localId, sessionId, userId }) => `
+        delete from enexia_private.organizations where org_id='${localId}';
+        delete from public.organization_memberships where org_id='${localId}' and user_id='${userId}';
+        delete from auth.sessions where id='${sessionId}';
+      `).join('\n') + users.map(userId => `delete from auth.users where id='${userId}';`).join('\n'));
+      closed = true;
+    },
+  };
+}
