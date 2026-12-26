@@ -50,6 +50,8 @@ jobs:
   plan-completion-postgrest:
     if: github.head_ref != 'codex/memoire-integration-verification' && github.ref_name != 'codex/memoire-integration-verification'
     name: Plan completion on PostgreSQL and PostgREST
+    permissions:
+      contents: read
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     services:
@@ -66,6 +68,8 @@ jobs:
           --health-retries 10
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -79,6 +83,19 @@ jobs:
         run: |
           google-chrome --version
           node scripts/verify-plan-completion-browser.mjs --system-chrome
+      - name: Check out the reviewed Atlas pilot
+        uses: actions/checkout@v4
+        with:
+          repository: enexiaplatform/atlas
+          ref: e63fa215e04cbcadc74761ad6eb94d3f2072143a
+          path: .local/enexia-atlas
+          persist-credentials: false
+      - name: Validate Enexia Phases 1–4 against the isolated database
+        env:
+          PLAN_TEST_PG_CONTAINER: ${{ job.services.pg.id }}
+        run: |
+          npm ci --ignore-scripts --omit=dev --prefix .local/enexia-atlas
+          node scripts/validation/paired-pilot.mjs
       - name: Rehearse the commercial journey and first session in Chrome
         if: github.event_name == 'push' && github.ref_name == 'codex/memoire-beta'
         run: |
