@@ -200,7 +200,8 @@ export async function checkAtlasReference(page, base, named) {
   await discovery.getByText(/Search unavailable/).waitFor();
   assert.doesNotMatch(await discovery.innerText(), /private denial|Comparison lesson/);
   await discovery.getByRole('button', { name: 'Close', exact: true }).click();
-  await local.getByRole('button', { name: 'Close', exact: true }).click();
+  await local.getByRole('button', { name: 'Close search', exact: true }).click();
+  await local.waitFor({ state: 'hidden' });
   console.log('Unified search opt-in, mobile layout, source filtering and redaction verified.');
   const history = await page.evaluate(() => JSON.stringify([localStorage, sessionStorage, location.href, window.history.state]));
   assert.ok(!history.includes(title) && !history.includes(assetId));
