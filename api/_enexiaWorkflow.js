@@ -1,5 +1,5 @@
 import { exact, requireValid, uuid, validateInput } from '../enexia/contracts.mjs';
-import { reviewState, workflowId, workflows } from '../enexia/workflows.mjs';
+import { activityId, activityItem, reviewState, workflowId, workflows } from '../enexia/workflows.mjs';
 
 // Bind database RPC access to the Memoire adapter as well as the SAML user.
 // The raw route key never goes to a browser, Atlas or the Auth endpoint.
@@ -22,9 +22,20 @@ function reference(workspaceId, assetId, version) {
   return { workspaceId, assetId, version };
 }
 
-export function workflowInput(body) {
+export function workflowInput(body, center = false) {
   try {
     const { action } = body;
+    if (center) {
+      if (action === 'inbox') {
+        exact(body, ['action']);
+        return { action };
+      }
+      if (action !== 'read') return null;
+      exact(body, ['action', 'workspaceId', 'assetId', 'version', 'kind']);
+      const { assetId, version, workspaceId, kind } = body;
+      validateInput('seen', { assetId, version, kind });
+      return { action, pin: reference(workspaceId, assetId, version), kind };
+    }
     if (action === 'watch') {
       exact(body, ['action', 'workspaceId', 'assetId', 'version']);
       return { action, pin: reference(body.workspaceId, body.assetId, body.version) };
@@ -59,7 +70,7 @@ export async function runWorkflow(input, context) {
   const { exchange, principal, session, issuer, apiKey, fetchImpl } = context;
   const inspect = pin => exchange.call('inspect', principal, pin);
   const args = {
-    p_action: input.action, p_org: session.localOrganizationId,
+    p_action: ['read', 'inbox'].includes(input.action) ? 'sync' : input.action, p_org: session.localOrganizationId,
     p_provider: session.providerId, p_workflow: workflowId,
   };
   if (input.action === 'watch') {
@@ -93,6 +104,26 @@ export async function runWorkflow(input, context) {
   if (input.action === 'remove') {
     requireValid(rows.length === 0);
     return { status: 200, data: { ok: true } };
+  }
+
+  if (input.action === 'read') {
+    const { workspaceId, assetId, version } = input.pin;
+    const watched = rows.some(({ pin }) => pin.workspaceId === workspaceId && pin.assetId === assetId
+      && pin.version === version);
+    if (!watched || !exchange.canWatch(principal, workspaceId, activityId)) return { status: 404 };
+    await exchange.call('seen', principal, { ...input.pin, kind: input.kind });
+    return { status: 200, data: { ok: true } };
+  }
+  if (input.action === 'inbox') {
+    // Never turn an unavailable watch into a reference, even from an older snapshot.
+    const results = await Promise.all(rows.map(async ({ pin }) => {
+      if (!exchange.canWatch(principal, pin.workspaceId, activityId)) return null;
+      try {
+        return activityItem(pin, await exchange.call('activity', principal, pin));
+      } catch { return null; }
+    }));
+    const items = results.filter(Boolean);
+    return { status: 200, data: { items, partial: items.length !== rows.length } };
   }
 
   // Check the bounded list live. If a route or permission disappears, the
