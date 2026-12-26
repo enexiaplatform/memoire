@@ -1,4 +1,4 @@
-import { activityId, uuid, validateInput } from '../enexia/contracts.mjs';
+import { exact, searchId, activityId, uuid, validateInput } from '../enexia/contracts.mjs';
 import { createExchange } from '../enexia/exchange.mjs';
 import { workflowInput, runWorkflow, workflowStoreKey } from './_enexiaWorkflow.js';
 import { configuredEnexia, membership } from './_enexiaAuth.js';
@@ -14,6 +14,32 @@ function inputFor(operation, body) {
   } catch { return null; }
 }
 
+function selection(body) {
+  try {
+    exact(body, ['workspaceId', 'action', 'noteId', 'title']);
+    const { workspaceId, action, noteId, title } = body;
+    uuid(workspaceId);
+    if (!['status', 'include', 'exclude'].includes(action) || typeof noteId !== 'string' ||
+        !noteId.length || noteId.length > 200 || typeof title !== 'string' || !title.trim()
+        || title.length > 160 || /[\p{Cc}\p{Cf}]/u.test(title)) return null;
+    return body;
+  } catch { return null; }
+}
+
+async function selectTitle(input, session, storeKey, issuer, apiKey, send) {
+  const response = await send(issuer + '/rest/v1/rpc/enexia_select_title', {
+    method: 'POST', redirect: 'error', cache: 'no-store', credentials: 'omit',
+    signal: AbortSignal.timeout(6000), referrerPolicy: 'no-referrer',
+    headers: { apikey: apiKey, Authorization: 'Bearer ' + session.accessToken, 'Content-Type': 'application/json',
+      'x-enexia-watch-key': storeKey },
+    body: JSON.stringify({ p_org: session.localOrganizationId, p_provider: session.providerId,
+      p_workspace: input.workspaceId, p_action: input.action, p_note: input.noteId, p_title: input.title }),
+  });
+  if (!response.ok) return null;
+  const included = await response.json();
+  return typeof included === 'boolean' ? { included } : null;
+}
+
 // Browser inputs describe a reference or a personal watch. The authenticated principal,
 // active organization and permitted destination are resolved anew on every read.
 export function createEnexiaExchangeHandler({
@@ -27,12 +53,14 @@ export function createEnexiaExchangeHandler({
     const resource = req.query?.resource;
     const probe = resource === 'enexia-capabilities';
     const unavailable = () => probe ? res.status(200).json({ enabled: false }) : fail(404);
+    const search = resource === 'enexia-search';
+    const selecting = resource === 'enexia-selection';
     const center = resource === 'enexia-center';
     const workflow = center || resource === 'enexia-workflow';
     const workflowsEnabled = env.ENEXIA_WORKFLOWS_ENABLED === 'true';
-    if (!probe && !workflow && resource !== 'enexia-resolve' && resource !== 'enexia-events') return fail(404);
+    if (!probe && !workflow && !search && !selecting && resource !== 'enexia-resolve' && resource !== 'enexia-events') return fail(404);
     if (req.method !== (probe ? 'GET' : 'POST')) return fail(405);
-    if (env.ENEXIA_EXCHANGE_ENABLED !== 'true' || (workflow && !workflowsEnabled)) return unavailable();
+    if (env.ENEXIA_EXCHANGE_ENABLED !== 'true' || ((workflow || search || selecting) && !workflowsEnabled)) return unavailable();
     if (Object.keys(req.query).length !== 1) return fail(400);
 
     let settings;
@@ -56,9 +84,9 @@ export function createEnexiaExchangeHandler({
     const token = typeof headers.authorization === 'string' &&
       /^Bearer ([a-z0-9_.-]{1,16384})$/i.exec(headers.authorization)?.[1];
     if (!token) return fail(401);
-    const operation = resource === 'enexia-events' ? 'events' : 'resolve';
+    const operation = search ? 'search' : resource === 'enexia-events' ? 'events' : 'resolve';
     if (!probe && !/^application\/json(?:\s*;|$)/i.test(headers['content-type'] || '')) return fail(415);
-    const input = probe ? null : workflow ? workflowInput(req.body, center) : inputFor(operation, req.body);
+    const input = probe ? null : selecting ? selection(req.body) : workflow ? workflowInput(req.body, center) : inputFor(operation, req.body);
     if (!probe && !input) return fail(400);
 
     let session;
@@ -79,12 +107,26 @@ export function createEnexiaExchangeHandler({
         routes,
       });
       if (!exchange.supports(principal)) return unavailable();
-      if (probe || workflow) {
+      if (probe || workflow || search || selecting) {
         const storeKey = workflowsEnabled && workflowStoreKey(env, organizationId, routes);
         const allowed = storeKey && exchange.canWatch(principal);
         const activity = allowed && exchange.canWatch(principal, undefined, activityId);
-        if (probe) return res.status(200).json(allowed
-          ? { enabled: true, workflows: true, ...(activity ? { activity: true } : {}) } : { enabled: true });
+        if (probe || search || selecting) {
+          const scopes = !storeKey ? [] : routes.filter(r => r.organizationId === organizationId &&
+            typeof r.searchLabel === 'string' && r.searchLabel.trim() && r.searchLabel.length <= 100 &&
+            exchange.canWatch(principal, r.workspaceId, searchId))
+            .map(r => ({ id: r.workspaceId, name: r.searchLabel }));
+          if (probe) return res.status(200).json({ enabled: true, ...(allowed ? { workflows: true } : {}),
+            ...(activity ? { activity: true } : {}), ...(scopes.length ? { discovery: scopes } : {}) });
+          if (!scopes.some(scope => scope.id === input.workspaceId)) return unavailable();
+          if (selecting) {
+            const result = await selectTitle(input, session, storeKey, issuer, apiKey, fetchImpl);
+            return result ? res.status(200).json(result) : unavailable();
+          }
+          const found = await exchange.call('search', principal, input);
+          if (!await membership(issuer, apiKey, session, fetchImpl)) return fail(403);
+          return res.status(200).json(found);
+        }
         if (!allowed || (center && !activity)) return unavailable();
         const result = await runWorkflow(input, { exchange, principal, session, issuer, apiKey, fetchImpl, storeKey });
         if (result.status !== 200) return fail(result.status);

@@ -15,7 +15,7 @@ const here = new URL('../../', import.meta.url);
 const atlas = new URL('.local/enexia-atlas/', here);
 const git = (root, ...args) => execFileSync('git', args, { cwd: fileURLToPath(root), encoding: 'utf8' }).trim();
 const sha = git(atlas, 'rev-parse', 'HEAD');
-assert.equal(sha, 'dd238b7a4bb5760e84fa0548e3876d623ff4b432', 'Update the pilot binding with the reviewed Atlas commit');
+assert.equal(sha, 'b67c54e113048003b462d342ed2032ed4300be4f', 'Update the pilot binding with the reviewed Atlas commit');
 assert.equal(git(atlas, 'status', '--porcelain', '--untracked-files=no'), '');
 const release = checkRelease(here);
 assert.deepEqual(checkRelease(atlas), release);
@@ -71,7 +71,15 @@ async function auth(url, options) {
   });
 }
 
-const pilot = await startPilot({ issuer, organizations, fetchImpl: auth });
+const pilot = await startPilot({
+  issuer, organizations, fetchImpl: auth,
+  searchFetch(url, options) {
+    assert.equal(url, issuer + '/rest/v1/rpc/enexia_discover');
+    const headers = new Headers(options.headers);
+    assert.ok(!headers.has('authorization') && !headers.has('cookie') && !headers.has('x-enexia-watch-key'));
+    return store.send(url, options);
+  },
+});
 const { teams } = pilot;
 let calls = 0;
 async function transport(url, options) {
@@ -97,6 +105,9 @@ function client(env) {
     const handler = ['enexia-start', 'enexia-exchange', 'enexia-directory'].includes(query.resource)
       ? signIn : exchange;
     const headers = { host: url.host, origin, 'sec-fetch-site': 'same-origin', ...Object.fromEntries(new Headers(options.headers)) };
+    // Model two stable clients under the normal per-address rate limit.
+    const login = issued.get(headers.authorization);
+    if (login) headers['x-real-ip'] = '192.0.2.' + (1 + login.index);
     const req = { method: options.method ?? 'GET', headers, query, body: options.body && JSON.parse(options.body) };
     const result = new Headers();
     let response;
@@ -142,7 +153,20 @@ async function login(index, send) {
   assert.equal(providers[index].prompts(), 1);
   assert.deepEqual(providers[index].redirects, [origin + '/enexia/callback', pilot.origin + '/api/enexia/callback']);
   const reader = atlasReader(session.access_token, new AbortController().signal, send);
-  assert.deepEqual(await reader.capabilities(), { enabled: true, workflows: true, activity: true });
+  const workspaceId = teams[index].pin.workspaceId;
+  assert.deepEqual(await reader.capabilities(), { enabled: true, workflows: true, activity: true,
+    discovery: [{ id: workspaceId, name: org.name }] });
+  const operation = (resource, body) => send('/api/commercial?resource=enexia-' + resource, {
+    method: 'POST', headers: { authorization: 'Bearer ' + session.access_token, 'content-type': 'application/json' },
+    body: JSON.stringify({ workspaceId, ...body }),
+  });
+  const search = (query, extra = {}) => operation('search', { query, ...extra });
+  const select = (action, noteId = store.noteIds[index], title = 'Pilot · Đà Nẵng') =>
+    operation('selection', { action, noteId, title });
+  const discover = query => pilot.send(pilot.origin + '/api/enexia/discover', {
+    method: 'POST', headers: { cookie, origin: pilot.origin, 'content-type': 'application/json' },
+    body: JSON.stringify({ workspaceId, query }),
+  });
   const center = (body = { action: 'inbox' }) => send('/api/commercial?resource=enexia-center', {
     method: 'POST', headers: { authorization: 'Bearer ' + session.access_token, 'content-type': 'application/json' },
     body: JSON.stringify(body),
@@ -152,7 +176,7 @@ async function login(index, send) {
       method: 'POST', headers: { cookie, origin: pilot.origin, 'content-type': 'application/json' },
       body: JSON.stringify(body),
     });
-  return { reader, me, center, atlasInbox };
+  return { reader, me, center, atlasInbox, search, select, discover };
 }
 
 try {
@@ -163,7 +187,7 @@ try {
     VITE_SUPABASE_ANON_KEY: apiKey, ENEXIA_SSO_SECRET: randomBytes(32).toString('base64url'),
     ENEXIA_SSO_ENABLED: 'true', ENEXIA_EXCHANGE_ENABLED: 'true', ENEXIA_WORKFLOWS_ENABLED: 'true',
     ENEXIA_ORGANIZATIONS: JSON.stringify(store.organizations),
-    ENEXIA_EXCHANGE_ROUTES: JSON.stringify(teams.map(t => t.route)),
+    ENEXIA_EXCHANGE_ROUTES: JSON.stringify(teams.map((t, i) => ({ ...t.route, searchLabel: organizations[i].name }))),
     ENEXIA_WORKFLOW_STORE_KEYS: JSON.stringify(store.storeKeys),
   };
   const send = client(env);
@@ -211,6 +235,40 @@ try {
     assert.equal(response.status, 200);
     return response.json();
   };
+  const hits = async (lookup, query = 'pilot') => (await feed(() => lookup(query))).items;
+  const beforeSearch = calls;
+  assert.equal((await north.search('pilot', { workspaceId: teams[1].pin.workspaceId })).status, 404);
+  assert.equal((await north.search('pilot', { userId: organizations[1].userId })).status, 400);
+  assert.equal(calls, beforeSearch);
+  assert.equal((await north.select('include', store.noteIds[1])).status, 404);
+  assert.equal((await north.select('include', store.noteIds[0], 'Stale title')).status, 404);
+  const atlasOnly = await hits(north.search);
+  assert.deepEqual(atlasOnly.map(item => item.id), [teams[0].pin.assetId]);
+  assert.deepEqual(await (await north.select('status')).json(), { included: false });
+  assert.deepEqual(await (await north.select('include')).json(), { included: true });
+  const both = await hits(north.search);
+  assert.deepEqual(both.map(item => item.source), ['atlas', 'memoire']);
+  assert.deepEqual(await hits(north.discover), both);
+  assert.deepEqual(await hits(north.discover, 'da nang'), [both[1]]);
+  assert.deepEqual(await hits(north.search, 'hidden detail'), []);
+  assert.deepEqual(await hits(south.discover, 'pilot').then(rows => rows.map(item => item.id)), [teams[1].pin.assetId]);
+  assert.doesNotMatch(JSON.stringify(both), /Hidden detail|Private/);
+  assert.ok(!JSON.stringify(both).includes(store.noteIds[0]));
+  for (const key of [undefined, teams[1].searchKey]) {
+    const result = await store.send(issuer + '/rest/v1/rpc/enexia_discover', {
+      method: 'POST', headers: { 'content-type': 'application/json', ...(key ? { 'x-enexia-discovery': key } : {}) },
+      body: JSON.stringify({ p_provider: organizations[0].providerId, p_workspace: teams[0].pin.workspaceId,
+        p_user: organizations[0].userId, p_query: 'pilot' }),
+    });
+    assert.ok([401, 403].includes(result.status));
+  }
+  assert.deepEqual(await (await north.select('exclude')).json(), { included: false });
+  assert.deepEqual(await hits(north.discover), atlasOnly);
+  assert.equal((await north.select('include')).status, 200);
+  store.edit(0);
+  assert.deepEqual(await hits(north.search), atlasOnly);
+  assert.deepEqual(await hits(north.discover, 'revised'), []);
+  console.log('PASS two-way discovery, explicit consent, live revocation, foreign-key denial and edit invalidation');
   const [notice] = (await feed(north.center)).items;
   assert.equal(notice.state, 'due');
   assert.deepEqual(notice.reads, []);
@@ -222,6 +280,12 @@ try {
   assert.deepEqual((await feed(north.center)).items, [seen]);
   assert.deepEqual((await feed(south.center)).items[0].reads, []);
   await teams[0].withdraw();
+  assert.deepEqual(await hits(north.search), []);
+  assert.deepEqual(await hits(north.discover), []);
+  await store.revokeMember(1);
+  assert.equal((await south.discover('pilot')).status, 404);
+  assert.equal((await south.search('pilot')).status, 403);
+  await store.restoreMember(1);
   const [changed] = (await feed(north.center)).items;
   assert.equal(changed.state, 'changed');
   assert.equal(changed.title, null);
