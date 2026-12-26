@@ -16,6 +16,26 @@ export async function checkAtlasReference(page, base, named) {
   const id = 'dddddddd-aaaa-4444-8111-000000000004';
   const mutations = [];
   const calls = [];
+  const control = { role: 'owner', organization: 'Pilot team', revision: 1, features: ['activity'] };
+  let revoke = false;
+  const changes = [];
+  await page.route(/\/api\/commercial\?resource=enexia-admin$/, async route => {
+    const req = route.request();
+    assert.equal(req.headers().authorization, 'Bearer fixture-token');
+    assert.equal(req.method(), 'POST');
+    const body = req.postDataJSON();
+    if (revoke) return route.fulfill({ status: 403, json: { error: 'internal denial' } });
+    if (body.action === 'access') return route.fulfill({ json: control });
+    if (body.action !== 'snapshot') {
+      assert.deepEqual(body, { action: 'department', revision: 1, name: 'Research team' });
+      changes.push(body);
+      control.revision++;
+    }
+    return route.fulfill({ json: { ...control, actor: id, apps: ['memoire', 'atlas'],
+      members: [{ id, name: 'Pilot owner', role: 'owner', active: true, department: null,
+        connected: true, apps: ['memoire', 'atlas'] }],
+      departments: changes.map(row => ({ id: workspaceId, name: row.name })), audit: [] } });
+  });
   await page.route(/\/api\/commercial\?resource=enexia-(capabilities|resolve|events|workflow|center|search)$/, async route => {
     const request = route.request();
     const url = new URL(request.url());
@@ -92,6 +112,19 @@ export async function checkAtlasReference(page, base, named) {
     assert.deepEqual(calls, []);
     return;
   }
+  await page.getByRole('button', { name: 'Enexia administration' }).click();
+  const admin = page.getByRole('dialog', { name: 'Enexia administration' });
+  await admin.getByText(/Pilot owner/).waitFor();
+  await admin.getByRole('button', { name: 'Organization', exact: true }).click();
+  await admin.getByLabel('New department').fill('Research team');
+  await admin.getByRole('button', { name: 'Add department' }).click();
+  assert.equal(changes.length, 0);
+  await admin.getByRole('button', { name: 'Confirm', exact: true }).click();
+  await admin.getByText('Research team · 0').waitFor();
+  assert.equal(changes.length, 1);
+  assert.ok(await admin.evaluate(el => el.scrollWidth <= el.clientWidth));
+  await admin.getByRole('button', { name: 'Close', exact: true }).click();
+  console.log('Enexia mobile console and explicit change confirmation verified.');
   const field = panel.getByLabel('Paste Atlas reference');
   const result = panel.getByText(title);
   await field.fill('incomplete');
@@ -206,4 +239,10 @@ export async function checkAtlasReference(page, base, named) {
   const history = await page.evaluate(() => JSON.stringify([localStorage, sessionStorage, location.href, window.history.state]));
   assert.ok(!history.includes(title) && !history.includes(assetId));
   console.log('Atlas version, focus invalidation, access denial and in-memory preview verified.');
+  revoke = true;
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await page.getByText('Organization access could not be verified.').waitFor();
+  assert.equal(await page.getByRole('heading', { name: 'Business Vault' }).count(), 0);
+  assert.doesNotMatch(await page.locator('body').innerText(), /internal denial|Pilot owner/);
+  console.log('Enexia active session cleared on organization access loss.');
 }

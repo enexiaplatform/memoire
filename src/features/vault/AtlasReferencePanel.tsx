@@ -10,7 +10,7 @@ import { atlasReader, parseReference, reviewDeadline, type AtlasSummary } from '
 export function AtlasReferencePanel() {
   const { user, session, loading } = useAuthContext();
   const demo = useDemoWorkspaceMode();
-  const [approved, approve] = useState<{ session: typeof session; workflows: boolean } | null>(null);
+  const [approved, approve] = useState<{ session: typeof session; workflows: boolean; references: boolean } | null>(null);
   // Named workspaces have a different data owner. They cannot use a personal grant.
   const eligible = !loading && !demo && !getActiveWorkspaceScope() && session?.user.id === user?.id;
   useEffect(() => {
@@ -24,15 +24,21 @@ export function AtlasReferencePanel() {
       approve(null);
     }, ttl);
     void atlasReader(session.access_token, controller.signal).capabilities()
-      .then(({ enabled, workflows }) => { if (enabled && !controller.signal.aborted) approve({ session, workflows }); })
+      .then(({ enabled, workflows, references }) => {
+        if (enabled && !controller.signal.aborted) approve({ session, workflows, references: references !== false });
+      })
       .catch(() => { /* A disabled or unavailable integration leaves the Vault unchanged. */ });
     return () => { controller.abort(); window.clearTimeout(expiry); };
   }, [eligible, session]);
 
   // Gate rendering synchronously on the current session, including token rotation.
   if (!eligible || !session || approved?.session !== session) return null;
+  if (!approved.references) return approved.workflows
+    ? <AtlasWatchList token={session.access_token} preview={null} clearPreview={noop} /> : null;
   return <Reader token={session.access_token} workflows={approved.workflows} />;
 }
+
+function noop() { /* Reference previews are disabled by policy. */ }
 
 type Status = 'empty' | 'invalid' | 'checking' | 'unavailable' | 'changed' | 'expired' | AtlasSummary;
 

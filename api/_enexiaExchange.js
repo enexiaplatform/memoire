@@ -1,3 +1,4 @@
+import { permits } from '../enexia/administration.mjs';
 import { exact, searchId, activityId, uuid, validateInput } from '../enexia/contracts.mjs';
 import { createExchange } from '../enexia/exchange.mjs';
 import { workflowInput, runWorkflow, workflowStoreKey } from './_enexiaWorkflow.js';
@@ -101,6 +102,12 @@ export function createEnexiaExchangeHandler({
       if (!organizations.some(org => org.id === organizationId && org.providerId === providerId
           && org.apps.includes('memoire') && org.apps.includes('atlas'))) return unavailable();
       if (!await membership(issuer, apiKey, session, fetchImpl)) return fail(403);
+      let rights;
+      if (settings.policy) {
+        try { rights = await settings.policy(session); } catch { return fail(403); }
+        const feature = search || selecting ? 'discovery' : center ? 'activity' : workflow ? 'automation' : 'references';
+        if (!probe && !permits(rights, feature)) return fail(403);
+      }
       const routes = JSON.parse(env.ENEXIA_EXCHANGE_ROUTES);
       const exchange = exchangeFactory({
         app: 'memoire', origin, issuer, organizations, fetchImpl, workflowsEnabled, ssoSecret: env.ENEXIA_SSO_SECRET,
@@ -109,14 +116,15 @@ export function createEnexiaExchangeHandler({
       if (!exchange.supports(principal)) return unavailable();
       if (probe || workflow || search || selecting) {
         const storeKey = workflowsEnabled && workflowStoreKey(env, organizationId, routes);
-        const allowed = storeKey && exchange.canWatch(principal);
-        const activity = allowed && exchange.canWatch(principal, undefined, activityId);
+        const allowed = storeKey && permits(rights, 'automation') && exchange.canWatch(principal);
+        const activity = allowed && permits(rights, 'activity') && exchange.canWatch(principal, undefined, activityId);
         if (probe || search || selecting) {
-          const scopes = !storeKey ? [] : routes.filter(r => r.organizationId === organizationId &&
+          const scopes = !storeKey || !permits(rights, 'discovery') ? [] : routes.filter(r => r.organizationId === organizationId &&
             typeof r.searchLabel === 'string' && r.searchLabel.trim() && r.searchLabel.length <= 100 &&
             exchange.canWatch(principal, r.workspaceId, searchId))
             .map(r => ({ id: r.workspaceId, name: r.searchLabel }));
-          if (probe) return res.status(200).json({ enabled: true, ...(allowed ? { workflows: true } : {}),
+          if (probe) return res.status(200).json({ enabled: permits(rights, 'references') || !!allowed || scopes.length > 0,
+            ...(!permits(rights, 'references') ? { references: false } : {}), ...(allowed ? { workflows: true } : {}),
             ...(activity ? { activity: true } : {}), ...(scopes.length ? { discovery: scopes } : {}) });
           if (!scopes.some(scope => scope.id === input.workspaceId)) return unavailable();
           if (selecting) {

@@ -24,6 +24,7 @@ const user = { id: login, aud: 'authenticated', role: 'authenticated', email: 'f
 const session = { user, access_token: 'fixture-token', refresh_token: 'fixture-refresh', expires_at: Math.floor(Date.now() / 1000) + 3600, expires_in: 3600, token_type: 'bearer' };
 
 async function scenario(named, surface, guardOnly = false) {
+  const identity = surface === 'Atlas' && !named ? { ...user, app_metadata: { provider: 'sso:pilot' } } : user;
   const fromPlan = surface === "Plan";
   const freshCapture = surface === 'New activity';
   const fromReview = surface === 'Review';
@@ -85,13 +86,13 @@ async function scenario(named, surface, guardOnly = false) {
       if (book) sessionStorage.setItem('memoire.active-data-workspace.v1:' + auth.user.id, book);
       if (corruptKey) localStorage.setItem(corruptKey, '{unreadable');
       sessionStorage.setItem('fixture-seeded', 'true');
-    }, { origin: base, auth: session, book: named ? workspace : null, corruptKey: fromPlan ? corruptKey : null });
+    }, { origin: base, auth: { ...session, user: identity }, book: named ? workspace : null, corruptKey: fromPlan ? corruptKey : null });
     await context.route('https://memoire-plan.example.test/**', async route => {
       const req = route.request();
       const path = new URL(req.url()).pathname;
       if (req.method() === 'OPTIONS') return route.fulfill({ status: 204, headers: { 'access-control-allow-origin': '*', 'access-control-allow-methods': '*', 'access-control-allow-headers': '*' } });
       const respond = (json, status = 200) => route.fulfill({ json, status, headers: { 'access-control-allow-origin': '*', 'content-range': '0-0/*' } });
-      if (path === '/auth/v1/user') return respond(user);
+      if (path === '/auth/v1/user') return respond(identity);
       if (path.endsWith('/rpc/activate_commercial_history')) return respond(stamp);
       if (path.endsWith('/rpc/memoire_get_native_workspace_scope')) {
         if (named && fromPlan) await scopeGate;

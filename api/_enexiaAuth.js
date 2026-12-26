@@ -1,3 +1,4 @@
+import { command, policyClient } from '../enexia/administration.mjs';
 import { createIdentity } from '../enexia/identity.mjs';
 import { stagingBackend, stagingKey, stagingOrigin } from '../scripts/staging/isolation.mjs';
 import { enforceRateLimit, rateLimitExceeded } from './_rateLimit.js';
@@ -43,7 +44,9 @@ export function configuredEnexia(env, identityFactory = createIdentity, fetchImp
     app: 'memoire', origin, issuer, apiKey, callbackPath: '/enexia/callback',
     secret: env.ENEXIA_SSO_SECRET, organizations: JSON.parse(env.ENEXIA_ORGANIZATIONS), fetchImpl,
   });
-  return { origin, issuer, apiKey, identity };
+  const policy = policyClient({ env, app: 'memoire', issuer, apiKey,
+    organizations: JSON.parse(env.ENEXIA_ORGANIZATIONS), send: fetchImpl });
+  return { origin, issuer, apiKey, identity, policy };
 }
 
 export function createEnexiaHandler({
@@ -54,21 +57,36 @@ export function createEnexiaHandler({
     res.setHeader('Referrer-Policy', 'no-referrer');
     res.setHeader('X-Content-Type-Options', 'nosniff');
     const resource = req.query?.resource;
+    const admin = resource === 'enexia-admin';
     const directory = resource === 'enexia-directory';
     const fail = status => res.status(status).json({ error: 'Organization sign-in unavailable.' });
-    if (!directory && resource !== 'enexia-start' && resource !== 'enexia-exchange') return fail(404);
+    if (!admin && !directory && resource !== 'enexia-start' && resource !== 'enexia-exchange') return fail(404);
     if (req.method !== (directory ? 'GET' : 'POST')) return fail(405);
     try {
       const settings = configuredEnexia(env, identityFactory, fetchImpl);
       if (!settings) return directory ? res.status(200).json({ organizations: [] }) : fail(404);
-      const { origin, issuer, apiKey, identity } = settings;
+      const { origin, issuer, apiKey, identity, policy } = settings;
       if (req.headers.host !== new URL(origin).host ||
           (!directory && req.headers.origin !== origin) ||
           (req.headers['sec-fetch-site'] && req.headers['sec-fetch-site'] !== 'same-origin')) return fail(403);
-      const limit = enforceRateLimit(req, 'enexia-' + resource, null, directory ? 60 : 12);
+      const limit = enforceRateLimit(req, 'enexia-' + resource, null, directory || admin ? 60 : 12);
       if (!limit.allowed) return rateLimitExceeded(res, limit);
       if (directory) return res.status(200).json({ organizations: identity.list() });
       if (!/^application\/json(?:\s*;|$)/i.test(req.headers['content-type'] || '')) return fail(415);
+      if (admin) {
+        if (Object.keys(req.query).length !== 1 || headers['x-memoire-workspace'] !== undefined
+            || headers['x-memoire-data-workspace'] !== undefined) return fail(403);
+        let input;
+        try { input = command(req.body); } catch { return fail(400); }
+        if (!policy) return input.action === 'access' ? res.status(200).json({ disabled: true }) : fail(404);
+        const token = /^Bearer ([a-z0-9_.-]{1,16384})$/i.exec(headers.authorization || '')?.[1];
+        if (!token) return fail(401);
+        const actor = await identity.authenticate(token);
+        if (!await membership(issuer, apiKey, actor, fetchImpl)) return fail(403);
+        try {
+          return res.status(200).json(await policy(actor, input));
+        } catch (error) { return fail(error.status === 409 ? 409 : 403); }
+      }
       const start = resource === 'enexia-start';
       if (!start) res.setHeader('Set-Cookie', cookie('', 0));
       const value = req.body?.[start ? 'organizationId' : 'code'];
@@ -82,6 +100,9 @@ export function createEnexiaHandler({
       if (!flow) return fail(401);
       const session = await identity.finish(value, flow);
       if (!await membership(issuer, apiKey, session, fetchImpl)) return fail(403);
+      if (policy) {
+        try { await policy(session); } catch { return fail(403); }
+      }
       return res.status(200).json({
         userId: session.userId, access_token: session.accessToken, refresh_token: session.refreshToken,
       });
