@@ -52,6 +52,8 @@ if (!sql("select to_regclass('public.organization_memberships')"))
   sql(readFileSync('scripts/staging/enexia-membership-bootstrap.sql', 'utf8'));
 sql(readFileSync('scripts/staging/enexia-reference-watches.sql', 'utf8'));
 sql(readFileSync('scripts/staging/enexia-discovery.sql', 'utf8'));
+sql(readFileSync('enexia/administration.sql', 'utf8'));
+sql(readFileSync('scripts/staging/enexia-administration-hook.sql', 'utf8'));
 
 execFileSync('docker', [
   'run', '-d', '--name', 'plan-completion-postgrest', '--network', 'host',

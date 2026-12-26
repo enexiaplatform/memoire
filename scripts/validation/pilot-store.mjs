@@ -49,25 +49,41 @@ export async function prepareStore({ teams, organizations, issuer }) {
     ({ id, name, providerId, apps, localId: randomUUID() }));
   assert.equal(directory('memoire', entries).size, entries.length);
   const records = entries.map(({ id, localId, providerId }, index) => {
-    const { route, searchKey } = teams[index];
+    const { route, searchKey, controlKey } = teams[index];
+    const adminKey = randomBytes(32).toString('base64url');
     assert.equal(route.organizationId, id);
     const key = randomBytes(32).toString('base64url');
     return {
+      adminKey, adminHash: createHash('sha256').update(adminKey).digest('hex'),
+      atlasHash: createHash('sha256').update(controlKey).digest('hex'),
+      atlasSession: randomUUID(), peer: randomUUID(), ordinary: randomUUID(), peerSession: randomUUID(),
       searchDigest: createHash('sha256').update(searchKey).digest('hex'),
       noteId: randomUUID(), id, localId, providerId, key, digest: createHash('sha256').update(key).digest('hex'),
       userId: uuid(organizations[index].userId), workspaceId: uuid(route.workspaceId), sessionId: randomUUID(),
     };
   });
-  const users = [...new Set(records.map(row => row.userId))];
+  const users = [...new Set(records.flatMap(row => [row.userId, row.peer, row.ordinary]))];
   const tokens = records.map(record => signFixture(issuer, record));
+  const atlasTokens = records.map(r => signFixture(issuer, { ...r, sessionId: r.atlasSession }));
+  const peerTokens = records.map(r => signFixture(issuer, { ...r, userId: r.peer, sessionId: r.peerSession }));
   const sql = disposableDatabase();
   // Strict UUIDs, generated identifiers and hex digests only. All inserts commit together.
   sql(users.map(userId => `insert into auth.users(id,email) values ('${userId}','${userId}@example.test');`).join('\n')
-    + records.map(({ localId, userId, sessionId, providerId, workspaceId, digest, noteId, searchDigest }) => `
+    + records.map(({ id, localId, userId, sessionId, providerId, workspaceId, digest, noteId, searchDigest,
+      atlasSession, peer, ordinary, peerSession, adminHash, atlasHash }, index) => `
       insert into auth.sessions(id,user_id) values ('${sessionId}','${userId}');
       insert into public.organization_memberships(org_id,user_id,role) values ('${localId}','${userId}','member');
       insert into enexia_private.organizations(org_id,provider_id,store_key_sha256)
         values ('${localId}','${providerId}',decode('${digest}','hex'));
+      insert into auth.sessions(id,user_id) values ('${atlasSession}','${userId}'), ('${peerSession}','${peer}');
+      insert into public.organization_memberships(org_id,user_id,role) values ('${localId}','${peer}','member'),
+        ('${localId}','${ordinary}','member');
+      insert into enexia_private.policies(org_id,canonical_id,label,features)
+        values ('${localId}','${id}','Pilot ${index}',array['references','automation','activity','discovery']);
+      insert into enexia_private.policy_clients(org_id,app,digest)
+        values ('${localId}','atlas',decode('${atlasHash}','hex')), ('${localId}','memoire',decode('${adminHash}','hex'));
+      insert into enexia_private.entitlements(org_id,user_id,role,active,apps,connected)
+        values ('${localId}','${userId}','${index ? 'member' : 'owner'}',true,array['memoire','atlas'],true);
       insert into enexia_private.routes(org_id,provider_id,workflow_id,workspace_id)
         values ('${localId}','${providerId}','${workflowId}','${workspaceId}'),
                ('${localId}','${providerId}','${searchId}','${workspaceId}');
@@ -87,9 +103,13 @@ export async function prepareStore({ teams, organizations, issuer }) {
         where user_id='${userId}' and id='${noteId}';`);
     },
     storeKeys: Object.fromEntries(records.map(({ id, key }) => [id, key])),
-    tokenFor(index) {
+    adminKeys: Object.fromEntries(records.map(r => [r.id, r.adminKey])),
+    peers: records.map(r => r.peer),
+    ordinary: records.map(r => r.ordinary),
+    peerToken(index) { return peerTokens[index]; },
+    tokenFor(index, atlas = false) {
       assert.ok(!closed && Number.isInteger(index) && tokens[index]);
-      return tokens[index];
+      return (atlas ? atlasTokens : tokens)[index];
     },
     async restoreMember(index) {
       const { localId, userId } = records[index];
@@ -108,7 +128,7 @@ export async function prepareStore({ teams, organizations, issuer }) {
       const method = options.method ?? 'GET';
       const read = method === 'GET' && target.pathname === '/rest/v1/organization_memberships';
       const write = method === 'POST' && !target.search && [
-        '/rest/v1/rpc/enexia_reference_watches', '/rest/v1/rpc/enexia_select_title', '/rest/v1/rpc/enexia_discover',
+        '/rest/v1/rpc/enexia_control', '/rest/v1/rpc/enexia_reference_watches', '/rest/v1/rpc/enexia_select_title', '/rest/v1/rpc/enexia_discover',
       ].includes(target.pathname);
       assert.ok(read || write, 'Unexpected pilot database operation');
       const local = read ? '/organization_memberships' + target.search : target.pathname.slice('/rest/v1'.length);
@@ -119,11 +139,12 @@ export async function prepareStore({ teams, organizations, issuer }) {
     },
     async cleanUp() {
       if (closed) return;
-      sql(records.map(({ localId, sessionId, userId }) => `
+      sql(records.map(({ localId, sessionId, userId, atlasSession, peer, ordinary, peerSession }) => `
         delete from public.knowledge_notes where user_id='${userId}';
         delete from enexia_private.organizations where org_id='${localId}';
         delete from public.organization_memberships where org_id='${localId}' and user_id='${userId}';
-        delete from auth.sessions where id='${sessionId}';
+        delete from public.organization_memberships where org_id='${localId}' and user_id in ('${peer}','${ordinary}');
+        delete from auth.sessions where id in ('${sessionId}','${atlasSession}','${peerSession}');
       `).join('\n') + users.map(userId => `delete from auth.users where id='${userId}';`).join('\n'));
       closed = true;
     },

@@ -123,3 +123,16 @@ test('only the reserved callback consumes a single clean code and scrubs it imme
   assert.deepEqual(read('/enexia/callback?code=example-code'), { callback: true, code: 'example-code' });
   assert.equal(cleared, 5);
 });
+
+test('admin reads use caller headers, reject workspace substitution and preserve unmanaged SSO', async () => {
+  const { call, lookups } = setup();
+  const access = { action: 'access' };
+  assert.deepEqual((await call('admin', access)).data, { disabled: true });
+  assert.equal((await call('admin', { action: 'snapshot' })).status, 404);
+  assert.equal((await call('admin', { ...access, organizationId: 'other' })).status, 400);
+  for (const key of ['x-memoire-workspace', 'x-memoire-data-workspace']) {
+    assert.equal((await call('admin', access, { [key]: 'default' })).status, 403);
+  }
+  assert.equal((await call('admin', access, { origin: 'https://other.example.test' })).status, 403);
+  assert.equal(lookups.length, 0);
+});

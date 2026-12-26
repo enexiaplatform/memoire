@@ -1,6 +1,8 @@
 import { MemoireCenter } from '../../features/vault/MemoireCenter';
 import { WorkspaceSwitcher } from '../../features/workspaces/WorkspaceSwitcher';
-import { useEffect, useState } from 'react';
+import { OrganizationAccess } from '../../auth/organizationAccess';
+import { AdminConsole } from '../../enexia/AdminConsole';
+import { useContext, useEffect, useState } from 'react';
 import { useAuthContext } from '../../auth/authContext';
 import { Link, useLocation } from 'react-router-dom';
 import { BrandWordmark } from '../brand/BrandWordmark';
@@ -13,7 +15,8 @@ import { useWorkspaceSyncStatus } from '../../services/workspaceSyncStatus';
 import { useTopBarShell } from './topBarContext';
 
 export function TopNav({ onOpenMenu }: { onOpenMenu: () => void }) {
-  const { loading, isAuthenticated } = useAuthContext();
+  const { loading, isAuthenticated, session } = useAuthContext();
+  const access = useContext(OrganizationAccess);
   const demoActive = useDemoWorkspaceMode();
   const syncStatus = useWorkspaceSyncStatus();
   const [searchOpen, setSearchOpen] = useState(false);
@@ -106,6 +109,8 @@ export function TopNav({ onOpenMenu }: { onOpenMenu: () => void }) {
           * aside for it. An unhealthy one never does: "your records are not
           * reaching the cloud" outranks anything a page has to say.
           */}
+        {!demoActive && session && access && access.role !== 'member' &&
+          <AdminConsole host="memoire" token={session.access_token} key={access.role} />}
         <MemoireCenter />
         <WorkspaceSwitcher />
         <DataModePill

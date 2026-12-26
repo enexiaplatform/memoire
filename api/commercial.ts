@@ -27,7 +27,7 @@ export default function handler(req: any, res: any) {
     'enexia-search', 'enexia-selection'].includes(req.query?.resource)) {
     return enexiaExchange(req, res);
   }
-  if (['enexia-directory', 'enexia-start', 'enexia-exchange'].includes(req.query?.resource)) {
+  if (['enexia-admin', 'enexia-directory', 'enexia-start', 'enexia-exchange'].includes(req.query?.resource)) {
     return enexiaAuth(req, res);
   }
   if (req.query?.resource === 'plan-completion') return planCompletion(req, res);

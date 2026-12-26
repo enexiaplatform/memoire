@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { atlasReader, samePin, WatchConflict, type AtlasWatch, type Reference, type WatchAction } from './atlasReference';
 
-type Props = { token: string; preview: Reference | null; clearPreview: () => void; openPreview: (pin: Reference) => void };
+type Props = { token: string; preview: Reference | null; clearPreview: () => void; openPreview?: (pin: Reference) => void };
 type Snapshot = AtlasWatch[] | 'checking' | 'conflict' | 'unavailable';
 
 const labels = {
@@ -106,7 +106,7 @@ export function AtlasWatchList({ token, preview, clearPreview, openPreview }: Pr
                   {item.reviewDate && ' · ' + item.reviewDate}
                 </p>}
               </div>
-              {(item.state === 'watching' || item.state === 'due') && (
+              {openPreview && (item.state === 'watching' || item.state === 'due') && (
                 <button type="button" className="font-semibold text-brand-blue" onClick={() => openPreview(item)}>
                   Preview version
                 </button>
