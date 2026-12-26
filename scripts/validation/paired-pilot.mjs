@@ -15,7 +15,7 @@ const here = new URL('../../', import.meta.url);
 const atlas = new URL('.local/enexia-atlas/', here);
 const git = (root, ...args) => execFileSync('git', args, { cwd: fileURLToPath(root), encoding: 'utf8' }).trim();
 const sha = git(atlas, 'rev-parse', 'HEAD');
-assert.equal(sha, 'a9a1e859b041b8997765b6115f4949f2e5ce2252', 'Update the pilot binding with the reviewed Atlas commit');
+assert.equal(sha, 'ed0b6ef472ca6e214264adb9a8fc7c9bb349f492', 'Update the pilot binding with the reviewed Atlas commit');
 assert.equal(git(atlas, 'status', '--porcelain', '--untracked-files=no'), '');
 const release = checkRelease(here);
 assert.deepEqual(checkRelease(atlas), release);
@@ -356,7 +356,7 @@ async function verifyAdministration(north, south) {
   assert.deepEqual(initial, await expect(north.atlasAdmin()));
   assert.equal(initial.role, 'owner');
   assert.equal(initial.revision, 1);
-  assert.deepEqual(initial.members.map(m => m.id).sort(), [org.userId, peer].sort());
+  assert.deepEqual(initial.members.map(m => m.id).sort(), [org.userId, peer, store.ordinary[0]].sort());
   assert.ok(!JSON.stringify(initial).includes(organizations[1].userId));
   await expect(south.manage(), 403);
   await expect(south.atlasAdmin(), 403);
@@ -391,7 +391,12 @@ async function verifyAdministration(north, south) {
   await expect(north.discover('pilot'), 404);
   await expect(south.search('pilot'));
   await expect(toggle(north.atlasAdmin, 7, 'discovery', true));
+  const directRead = index => store.send(issuer + '/rest/v1/organization_memberships?select=org_id,user_id,role',
+    { headers: { authorization: 'Bearer ' + store.tokenFor(index) } });
+  await expect(directRead(0));
   await expect(toggle(north.atlasAdmin, 8, 'memoire', false));
+  await expect(directRead(0), 403);
+  await expect(directRead(1));
   await expect(north.manage(), 403);
   await expect(north.center(), 403);
   await expect(north.me());
@@ -401,11 +406,18 @@ async function verifyAdministration(north, south) {
   await expect(north.atlasAdmin(), 403);
   await expect(south.me());
   await expect(toggle(north.manage, 11, 'atlas', true));
+  await expect(north.manage({ ...grant, revision: 12, department: null, role: 'admin' }));
+  const ordinary = { ...grant, revision: 13, id: store.ordinary[0], department: null, role: 'member',
+    apps: ['memoire'], connected: false };
+  await expect(peerCommand({ ...ordinary, role: 'auditor' }), 403);
+  await expect(peerCommand(ordinary));
+  await expect(north.atlasAdmin({ ...grant, revision: 14, department: null, active: false }));
   const final = await expect(north.atlasAdmin());
-  assert.equal(final.revision, 12);
-  assert.equal(final.audit.length, 11);
+  assert.equal(final.revision, 15);
+  assert.equal(final.audit.length, 14);
   assert.deepEqual(final, await expect(north.manage()));
-  assert.ok(final.audit.every(a => a.actor === org.userId));
+  assert.ok(final.audit.every(a => a.actor === (a.revision === 14 ? peer : org.userId)));
+  assert.deepEqual(final.members.find(m => m.id === ordinary.id).apps, ['memoire']);
   assert.equal(final.members.find(m => m.id === peer).active, false);
   assert.ok(!JSON.stringify(final).includes(store.adminKeys[org.id]));
   console.log('PASS shared administration, competing edits, role boundaries, app revocation and tenant audit');

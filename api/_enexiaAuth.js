@@ -74,6 +74,7 @@ export function createEnexiaHandler({
       if (directory) return res.status(200).json({ organizations: identity.list() });
       if (!/^application\/json(?:\s*;|$)/i.test(req.headers['content-type'] || '')) return fail(415);
       if (admin) {
+        const { headers } = req;
         if (Object.keys(req.query).length !== 1 || headers['x-memoire-workspace'] !== undefined
             || headers['x-memoire-data-workspace'] !== undefined) return fail(403);
         let input;

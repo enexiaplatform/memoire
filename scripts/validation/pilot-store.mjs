@@ -56,13 +56,13 @@ export async function prepareStore({ teams, organizations, issuer }) {
     return {
       adminKey, adminHash: createHash('sha256').update(adminKey).digest('hex'),
       atlasHash: createHash('sha256').update(controlKey).digest('hex'),
-      atlasSession: randomUUID(), peer: randomUUID(), peerSession: randomUUID(),
+      atlasSession: randomUUID(), peer: randomUUID(), ordinary: randomUUID(), peerSession: randomUUID(),
       searchDigest: createHash('sha256').update(searchKey).digest('hex'),
       noteId: randomUUID(), id, localId, providerId, key, digest: createHash('sha256').update(key).digest('hex'),
       userId: uuid(organizations[index].userId), workspaceId: uuid(route.workspaceId), sessionId: randomUUID(),
     };
   });
-  const users = [...new Set(records.flatMap(row => [row.userId, row.peer]))];
+  const users = [...new Set(records.flatMap(row => [row.userId, row.peer, row.ordinary]))];
   const tokens = records.map(record => signFixture(issuer, record));
   const atlasTokens = records.map(r => signFixture(issuer, { ...r, sessionId: r.atlasSession }));
   const peerTokens = records.map(r => signFixture(issuer, { ...r, userId: r.peer, sessionId: r.peerSession }));
@@ -70,13 +70,14 @@ export async function prepareStore({ teams, organizations, issuer }) {
   // Strict UUIDs, generated identifiers and hex digests only. All inserts commit together.
   sql(users.map(userId => `insert into auth.users(id,email) values ('${userId}','${userId}@example.test');`).join('\n')
     + records.map(({ id, localId, userId, sessionId, providerId, workspaceId, digest, noteId, searchDigest,
-      atlasSession, peer, peerSession, adminHash, atlasHash }, index) => `
+      atlasSession, peer, ordinary, peerSession, adminHash, atlasHash }, index) => `
       insert into auth.sessions(id,user_id) values ('${sessionId}','${userId}');
       insert into public.organization_memberships(org_id,user_id,role) values ('${localId}','${userId}','member');
       insert into enexia_private.organizations(org_id,provider_id,store_key_sha256)
         values ('${localId}','${providerId}',decode('${digest}','hex'));
       insert into auth.sessions(id,user_id) values ('${atlasSession}','${userId}'), ('${peerSession}','${peer}');
-      insert into public.organization_memberships(org_id,user_id,role) values ('${localId}','${peer}','member');
+      insert into public.organization_memberships(org_id,user_id,role) values ('${localId}','${peer}','member'),
+        ('${localId}','${ordinary}','member');
       insert into enexia_private.policies(org_id,canonical_id,label,features)
         values ('${localId}','${id}','Pilot ${index}',array['references','automation','activity','discovery']);
       insert into enexia_private.policy_clients(org_id,app,digest)
@@ -104,6 +105,7 @@ export async function prepareStore({ teams, organizations, issuer }) {
     storeKeys: Object.fromEntries(records.map(({ id, key }) => [id, key])),
     adminKeys: Object.fromEntries(records.map(r => [r.id, r.adminKey])),
     peers: records.map(r => r.peer),
+    ordinary: records.map(r => r.ordinary),
     peerToken(index) { return peerTokens[index]; },
     tokenFor(index, atlas = false) {
       assert.ok(!closed && Number.isInteger(index) && tokens[index]);
@@ -137,11 +139,11 @@ export async function prepareStore({ teams, organizations, issuer }) {
     },
     async cleanUp() {
       if (closed) return;
-      sql(records.map(({ localId, sessionId, userId, atlasSession, peer, peerSession }) => `
+      sql(records.map(({ localId, sessionId, userId, atlasSession, peer, ordinary, peerSession }) => `
         delete from public.knowledge_notes where user_id='${userId}';
         delete from enexia_private.organizations where org_id='${localId}';
         delete from public.organization_memberships where org_id='${localId}' and user_id='${userId}';
-        delete from public.organization_memberships where org_id='${localId}' and user_id='${peer}';
+        delete from public.organization_memberships where org_id='${localId}' and user_id in ('${peer}','${ordinary}');
         delete from auth.sessions where id in ('${sessionId}','${atlasSession}','${peerSession}');
       `).join('\n') + users.map(userId => `delete from auth.users where id='${userId}';`).join('\n'));
       closed = true;
