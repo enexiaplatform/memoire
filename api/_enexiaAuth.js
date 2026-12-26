@@ -80,6 +80,10 @@ export function createEnexiaHandler({
         let input;
         try { input = command(req.body); } catch { return fail(400); }
         if (!policy) return input.action === 'access' ? res.status(200).json({ disabled: true }) : fail(404);
+        if (input.action === 'landing') {
+          try { return res.status(200).json(await policy.landing(input.hint)); }
+          catch { return fail(403); }
+        }
         const token = /^Bearer ([a-z0-9_.-]{1,16384})$/i.exec(headers.authorization || '')?.[1];
         if (!token) return fail(401);
         const actor = await identity.authenticate(token);

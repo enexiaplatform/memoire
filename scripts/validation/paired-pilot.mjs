@@ -15,7 +15,7 @@ const here = new URL('../../', import.meta.url);
 const atlas = new URL('.local/enexia-atlas/', here);
 const git = (root, ...args) => execFileSync('git', args, { cwd: fileURLToPath(root), encoding: 'utf8' }).trim();
 const sha = git(atlas, 'rev-parse', 'HEAD');
-assert.equal(sha, 'ed0b6ef472ca6e214264adb9a8fc7c9bb349f492', 'Update the pilot binding with the reviewed Atlas commit');
+assert.equal(sha, '51fd60eb50146bc2fb2adddb60291e8a9f3cd682', 'Update the pilot binding with the reviewed Atlas commit');
 assert.equal(git(atlas, 'status', '--porcelain', '--untracked-files=no'), '');
 const release = checkRelease(here);
 assert.deepEqual(checkRelease(atlas), release);
@@ -74,6 +74,10 @@ async function auth(url, options) {
 const pilot = await startPilot({
   issuer, organizations, fetchImpl: auth,
   controlFetch(url, options) {
+    if (url === issuer + '/rest/v1/rpc/enexia_landing') {
+      assert.deepEqual(Object.keys(options.headers).sort(), ['Content-Type', 'apikey']);
+      return store.send(url, options);
+    }
     assert.equal(url, issuer + '/rest/v1/rpc/enexia_control');
     const headers = new Headers(options.headers);
     assert.ok(!headers.has('cookie') && !headers.has('x-enexia-watch-key'));
@@ -204,6 +208,7 @@ try {
     ENEXIA_SSO_ENABLED: 'true', ENEXIA_EXCHANGE_ENABLED: 'true', ENEXIA_WORKFLOWS_ENABLED: 'true',
     ENEXIA_ORGANIZATIONS: JSON.stringify(store.organizations),
     ENEXIA_EXCHANGE_ROUTES: JSON.stringify(teams.map((t, i) => ({ ...t.route, searchLabel: organizations[i].name }))),
+    ENEXIA_WORKSPACE_ORIGINS: JSON.stringify({ memoire: origin, atlas: pilot.origin }),
     ENEXIA_ADMIN_ENABLED: 'true', ENEXIA_ADMIN_KEYS: JSON.stringify(store.adminKeys),
     ENEXIA_WORKFLOW_STORE_KEYS: JSON.stringify(store.storeKeys),
   };
@@ -235,7 +240,7 @@ try {
   }
   console.log('PASS shell isolation, two independent PKCE grants per org, two scoped viewers and durable watches');
   const [north, south] = users;
-  await verifyAdministration(north, south);
+  await verifyAdministration(north, south, send);
   const sync = user => user.reader.workflow({ action: 'sync' });
   const [a] = await sync(north);
   const [b] = await sync(south);
@@ -336,7 +341,7 @@ try {
 }
 
 // Exercise the shared SQL with real PostgREST claims and independent host sessions.
-async function verifyAdministration(north, south) {
+async function verifyAdministration(north, south, send) {
   const expect = async (promise, code = 200) => {
     const response = await promise;
     assert.equal(response.status, code);
@@ -352,6 +357,56 @@ async function verifyAdministration(north, south) {
       p_app: 'memoire', p_command: body }),
   });
   const snapshot = { action: 'snapshot' };
+  const home = { action: 'workspace' };
+  const northHome = await expect(north.manage(home));
+  assert.deepEqual(northHome, await expect(north.atlasAdmin(home)));
+  assert.deepEqual(northHome.apps, ['memoire', 'atlas']);
+  assert.equal(northHome.active, org.id);
+  assert.deepEqual(northHome.organizations, organizations.map(({ id, name }) => ({ id, name })));
+  assert.equal(northHome.members, undefined);
+  assert.ok(!JSON.stringify(northHome).includes(org.userId));
+  const memberHome = await expect(south.atlasAdmin(home));
+  assert.equal(memberHome.active, organizations[1].id);
+  assert.equal(memberHome.role, 'member');
+  assert.equal(memberHome.audit, undefined);
+  const request = { action: 'launch', expected: org.id, revision: 1, target: 'atlas' };
+  await expect(north.manage({ ...request, url: pilot.origin }), 400);
+  await expect(north.manage({ ...request, target: 'helm' }), 400);
+  await expect(north.manage({ ...request, target: 'memoire' }), 403);
+  await expect(south.manage(request), 403);
+  await expect(north.atlasAdmin({ ...request, target: 'memoire', revision: 2 }), 403);
+  const makeLink = async (client, input, root) => {
+    const result = await expect(client(input));
+    assert.deepEqual(Object.keys(result), ['href']);
+    const url = new URL(result.href);
+    assert.equal(url.origin, root);
+    assert.equal(url.pathname, '/');
+    assert.equal(url.search, '');
+    assert.match(url.hash, /^#enexia-home=[a-f0-9-]{36}$/);
+    for (const value of [org.id, org.userId, org.providerId, store.adminKeys[org.id]]) assert.ok(!result.href.includes(value));
+    return { action: 'landing', hint: url.hash.split('=')[1] };
+  };
+  const arriveAtlas = body => pilot.send(pilot.origin + '/api/enexia/admin', {
+    method: 'POST', headers: { origin: pilot.origin, 'content-type': 'application/json' }, body: JSON.stringify(body),
+  });
+  const arriveMemoire = body => send('/api/commercial?resource=enexia-admin', {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
+  });
+  const firstHint = await makeLink(north.manage, request, pilot.origin);
+  const fresh = await makeLink(north.manage, request, pilot.origin);
+  await expect(arriveAtlas(firstHint), 403);
+  await expect(arriveMemoire(fresh), 403);
+  const results = await Promise.all([arriveAtlas(fresh), arriveAtlas(fresh)]);
+  assert.deepEqual(results.map(r => r.status).sort(), [200, 403]);
+  assert.deepEqual(await results.find(r => r.ok).json(), { id: org.id, name: org.name });
+  const back = await makeLink(south.atlasAdmin, { ...request, target: 'memoire', expected: memberHome.active }, origin);
+  assert.deepEqual(await expect(arriveMemoire(back)), { id: memberHome.active, name: organizations[1].name });
+  await expect(arriveMemoire(back), 403);
+  const expired = await makeLink(north.manage, request, pilot.origin);
+  store.expireLaunch(0);
+  await expect(arriveAtlas(expired), 403);
+  const stale = await makeLink(north.manage, request, pilot.origin);
+  console.log('PASS reciprocal Home launch, public destination only, concurrent consumption, supersession and expiry');
   const initial = await expect(north.manage());
   assert.deepEqual(initial, await expect(north.atlasAdmin()));
   assert.equal(initial.role, 'owner');
@@ -367,6 +422,8 @@ async function verifyAdministration(north, south) {
   assert.deepEqual(race.map(r => r.status).sort(), [200, 409]);
   const created = await expect(north.manage());
   assert.equal(created.audit.length, 1);
+  await expect(arriveAtlas(stale), 403);
+  await expect(north.manage(request), 403);
   const division = created.departments[0].id;
   const grant = { action: 'member', id: peer, role: 'auditor', department: division,
     apps: ['memoire', 'atlas'], connected: true, active: true, revision: 2 };
@@ -401,7 +458,13 @@ async function verifyAdministration(north, south) {
   await expect(north.center(), 403);
   await expect(north.me());
   await expect(toggle(north.atlasAdmin, 9, 'memoire', true));
+  const beforeRemoval = await makeLink(north.manage, { ...request, revision: 10 }, pilot.origin);
   await expect(toggle(north.manage, 10, 'atlas', false));
+  await expect(arriveAtlas(beforeRemoval), 403);
+  assert.deepEqual((await expect(north.manage(home))).apps, ['memoire']);
+  assert.deepEqual((await expect(south.manage(home))).apps, ['memoire', 'atlas']);
+  await expect(north.manage({ ...request, revision: 11 }), 403);
+  console.log('PASS organization-specific app removal and pending launch revocation');
   await expect(north.me(), 401);
   await expect(north.atlasAdmin(), 403);
   await expect(south.me());
