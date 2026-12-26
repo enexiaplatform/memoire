@@ -111,6 +111,10 @@ export async function prepareStore({ teams, organizations, issuer }) {
       assert.ok(!closed && Number.isInteger(index) && tokens[index]);
       return (atlas ? atlasTokens : tokens)[index];
     },
+    expireLaunch(index) {
+      const { localId } = records[index];
+      sql(`update enexia_private.launches set expires_at=now()-interval '1 minute' where org_id='${localId}';`);
+    },
     async restoreMember(index) {
       const { localId, userId } = records[index];
       sql(`insert into public.organization_memberships(org_id,user_id,role)
@@ -128,7 +132,7 @@ export async function prepareStore({ teams, organizations, issuer }) {
       const method = options.method ?? 'GET';
       const read = method === 'GET' && target.pathname === '/rest/v1/organization_memberships';
       const write = method === 'POST' && !target.search && [
-        '/rest/v1/rpc/enexia_control', '/rest/v1/rpc/enexia_reference_watches', '/rest/v1/rpc/enexia_select_title', '/rest/v1/rpc/enexia_discover',
+        '/rest/v1/rpc/enexia_landing', '/rest/v1/rpc/enexia_control', '/rest/v1/rpc/enexia_reference_watches', '/rest/v1/rpc/enexia_select_title', '/rest/v1/rpc/enexia_discover',
       ].includes(target.pathname);
       assert.ok(read || write, 'Unexpected pilot database operation');
       const local = read ? '/organization_memberships' + target.search : target.pathname.slice('/rest/v1'.length);

@@ -19,13 +19,30 @@ export async function checkAtlasReference(page, base, named) {
   const control = { role: 'owner', organization: 'Pilot team', revision: 1, features: ['activity'] };
   let revoke = false;
   const changes = [];
+  let linked = true;
+  const other = 'eeeeeeee-aaaa-4444-8111-000000000005';
+  const organizations = [{ id, name: 'Pilot team' }, { id: other, name: 'South' }];
   await page.route(/\/api\/commercial\?resource=enexia-admin$/, async route => {
     const req = route.request();
+    if (req.postDataJSON().action === 'landing') {
+      assert.equal(req.headers().authorization, undefined);
+      assert.equal(req.postDataJSON().hint, other);
+      return route.fulfill({ json: organizations[1] });
+    }
     assert.equal(req.headers().authorization, 'Bearer fixture-token');
     assert.equal(req.method(), 'POST');
     const body = req.postDataJSON();
     if (revoke) return route.fulfill({ status: 403, json: { error: 'internal denial' } });
     if (body.action === 'access') return route.fulfill({ json: control });
+    if (body.action === 'workspace') {
+      assert.deepEqual(body, { action: 'workspace' });
+      return route.fulfill({ json: { ...control, active: id, organizations, apps: linked ? ['memoire', 'atlas'] : ['memoire'] } });
+    }
+    if (body.action === 'launch') {
+      assert.deepEqual(body, { action: 'launch', expected: id, target: 'atlas', revision: 1 });
+      linked = false;
+      return route.fulfill({ status: 403, json: { error: 'internal denial' } });
+    }
     if (body.action !== 'snapshot') {
       assert.deepEqual(body, { action: 'department', revision: 1, name: 'Research team' });
       changes.push(body);
@@ -112,6 +129,23 @@ export async function checkAtlasReference(page, base, named) {
     assert.deepEqual(calls, []);
     return;
   }
+  const grid = page.locator('header').getByRole('button', { name: 'Enexia apps', exact: true });
+  await grid.click();
+  const home = page.getByRole('dialog', { name: 'Enexia Home' });
+  await home.getByRole('heading', { name: 'Pilot team' }).waitFor();
+  assert.ok(await home.evaluate(el => el.scrollWidth <= el.clientWidth));
+  await home.getByRole('combobox', { name: 'Switch organization' }).selectOption(other);
+  await home.getByRole('button', { name: 'Sign in to South' }).waitFor();
+  await home.getByRole('button', { name: 'Open Atlas' }).click();
+  await home.getByRole('alert').waitFor();
+  assert.doesNotMatch(await home.innerText(), /internal denial|Pilot team/);
+  await home.getByRole('button', { name: 'Check again' }).click();
+  await home.getByRole('heading', { name: 'Pilot team' }).waitFor();
+  assert.equal(await home.getByRole('button', { name: 'Open Atlas' }).count(), 0);
+  await page.keyboard.press('Escape');
+  await home.waitFor({ state: 'hidden' });
+  assert.equal(page.url(), base + '/app/vault');
+  console.log('Enexia Home mobile layout, sign-in choice and mid-launch revocation verified.');
   await page.getByRole('button', { name: 'Enexia administration' }).click();
   const admin = page.getByRole('dialog', { name: 'Enexia administration' });
   await admin.getByText(/Pilot owner/).waitFor();
@@ -245,4 +279,10 @@ export async function checkAtlasReference(page, base, named) {
   assert.equal(await page.getByRole('heading', { name: 'Business Vault' }).count(), 0);
   assert.doesNotMatch(await page.locator('body').innerText(), /internal denial|Pilot owner/);
   console.log('Enexia active session cleared on organization access loss.');
+  await page.goto(base + '/#enexia-home=' + other);
+  await page.getByRole('heading', { name: 'South', exact: true }).waitFor();
+  assert.equal(page.url(), base + '/');
+  assert.equal(await page.getByRole('heading', { name: 'Business Vault' }).count(), 0);
+  await page.getByRole('button', { name: 'Continue with Enexia SSO' }).waitFor();
+  console.log('Workspace entry cleared the hint and withheld the previous shell before sign-in.');
 }

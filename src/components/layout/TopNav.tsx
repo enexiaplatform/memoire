@@ -1,3 +1,4 @@
+import { MemoireHome } from './MemoireHome';
 import { MemoireCenter } from '../../features/vault/MemoireCenter';
 import { WorkspaceSwitcher } from '../../features/workspaces/WorkspaceSwitcher';
 import { OrganizationAccess } from '../../auth/organizationAccess';
@@ -45,7 +46,9 @@ export function TopNav({ onOpenMenu }: { onOpenMenu: () => void }) {
           top-left menu button was a desktop rail wearing a phone's clothes, and
           it left the app with no visible identity on mobile at all. The button
           survives for tablet widths between the bar and the pinned rail. */}
-      <Link to="/app/today" className="shrink-0 lg:hidden" aria-label="Memoire home">
+      {!demoActive && access && session
+        ? <div className="shrink-0 rounded-lg bg-rail md:hidden"><MemoireHome /></div> : null}
+      <Link to="/app/today" className={access && !demoActive ? "hidden shrink-0 md:inline lg:hidden" : "shrink-0 lg:hidden"} aria-label="Memoire home">
         <BrandWordmark className="text-lg" />
       </Link>
       <button
