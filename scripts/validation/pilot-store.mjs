@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash, createHmac, randomBytes, randomUUID } from 'node:crypto';
-import { uuid, workflowId } from '../../enexia/contracts.mjs';
+import { searchId, uuid, workflowId } from '../../enexia/contracts.mjs';
 import { directory } from '../../enexia/identity.mjs';
 
 const endpoint = 'http://127.0.0.1:3300';
@@ -49,11 +49,12 @@ export async function prepareStore({ teams, organizations, issuer }) {
     ({ id, name, providerId, apps, localId: randomUUID() }));
   assert.equal(directory('memoire', entries).size, entries.length);
   const records = entries.map(({ id, localId, providerId }, index) => {
-    const { route } = teams[index];
+    const { route, searchKey } = teams[index];
     assert.equal(route.organizationId, id);
     const key = randomBytes(32).toString('base64url');
     return {
-      id, localId, providerId, key, digest: createHash('sha256').update(key).digest('hex'),
+      searchDigest: createHash('sha256').update(searchKey).digest('hex'),
+      noteId: randomUUID(), id, localId, providerId, key, digest: createHash('sha256').update(key).digest('hex'),
       userId: uuid(organizations[index].userId), workspaceId: uuid(route.workspaceId), sessionId: randomUUID(),
     };
   });
@@ -62,22 +63,38 @@ export async function prepareStore({ teams, organizations, issuer }) {
   const sql = disposableDatabase();
   // Strict UUIDs, generated identifiers and hex digests only. All inserts commit together.
   sql(users.map(userId => `insert into auth.users(id,email) values ('${userId}','${userId}@example.test');`).join('\n')
-    + records.map(({ localId, userId, sessionId, providerId, workspaceId, digest }) => `
+    + records.map(({ localId, userId, sessionId, providerId, workspaceId, digest, noteId, searchDigest }) => `
       insert into auth.sessions(id,user_id) values ('${sessionId}','${userId}');
       insert into public.organization_memberships(org_id,user_id,role) values ('${localId}','${userId}','member');
       insert into enexia_private.organizations(org_id,provider_id,store_key_sha256)
         values ('${localId}','${providerId}',decode('${digest}','hex'));
       insert into enexia_private.routes(org_id,provider_id,workflow_id,workspace_id)
-        values ('${localId}','${providerId}','${workflowId}','${workspaceId}');
+        values ('${localId}','${providerId}','${workflowId}','${workspaceId}'),
+               ('${localId}','${providerId}','${searchId}','${workspaceId}');
+      insert into enexia_private.discovery_keys(org_id,provider_id,workspace_id,key_hash)
+        values ('${localId}','${providerId}','${workspaceId}',decode('${searchDigest}','hex'));
+      insert into public.knowledge_notes(user_id,id,payload) values ('${userId}','${noteId}',
+        '{"kind":"note","source":"user","noteType":"lesson","title":"Pilot · Đà Nẵng","body":"Hidden detail"}');
     `).join('\n'));
 
   let closed = false;
   return {
     organizations: entries,
+    noteIds: records.map(row => row.noteId),
+    edit(index) {
+      const { userId, noteId } = records[index];
+      sql(`update public.knowledge_notes set payload=payload || '{"title":"Revised pilot"}'::jsonb
+        where user_id='${userId}' and id='${noteId}';`);
+    },
     storeKeys: Object.fromEntries(records.map(({ id, key }) => [id, key])),
     tokenFor(index) {
       assert.ok(!closed && Number.isInteger(index) && tokens[index]);
       return tokens[index];
+    },
+    async restoreMember(index) {
+      const { localId, userId } = records[index];
+      sql(`insert into public.organization_memberships(org_id,user_id,role)
+        values('${localId}','${userId}','member');`);
     },
     async revokeMember(index) {
       assert.ok(!closed && Number.isInteger(index) && records[index]);
@@ -90,9 +107,11 @@ export async function prepareStore({ teams, organizations, issuer }) {
       assert.ok(!closed && target.origin === issuer && !target.username && !target.password && !target.hash);
       const method = options.method ?? 'GET';
       const read = method === 'GET' && target.pathname === '/rest/v1/organization_memberships';
-      const write = method === 'POST' && target.pathname === '/rest/v1/rpc/enexia_reference_watches' && !target.search;
+      const write = method === 'POST' && !target.search && [
+        '/rest/v1/rpc/enexia_reference_watches', '/rest/v1/rpc/enexia_select_title', '/rest/v1/rpc/enexia_discover',
+      ].includes(target.pathname);
       assert.ok(read || write, 'Unexpected pilot database operation');
-      const local = read ? '/organization_memberships' + target.search : '/rpc/enexia_reference_watches';
+      const local = read ? '/organization_memberships' + target.search : target.pathname.slice('/rest/v1'.length);
       return fetch(endpoint + local, {
         method, headers: options.headers, body: options.body, redirect: 'error', cache: 'no-store',
         signal: options.signal ?? AbortSignal.timeout(6000),
@@ -101,6 +120,7 @@ export async function prepareStore({ teams, organizations, issuer }) {
     async cleanUp() {
       if (closed) return;
       sql(records.map(({ localId, sessionId, userId }) => `
+        delete from public.knowledge_notes where user_id='${userId}';
         delete from enexia_private.organizations where org_id='${localId}';
         delete from public.organization_memberships where org_id='${localId}' and user_id='${userId}';
         delete from auth.sessions where id='${sessionId}';

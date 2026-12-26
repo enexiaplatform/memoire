@@ -16,7 +16,7 @@ export async function checkAtlasReference(page, base, named) {
   const id = 'dddddddd-aaaa-4444-8111-000000000004';
   const mutations = [];
   const calls = [];
-  await page.route(/\/api\/commercial\?resource=enexia-(capabilities|resolve|events|workflow|center)$/, async route => {
+  await page.route(/\/api\/commercial\?resource=enexia-(capabilities|resolve|events|workflow|center|search)$/, async route => {
     const request = route.request();
     const url = new URL(request.url());
     const action = url.searchParams.get('resource');
@@ -25,9 +25,20 @@ export async function checkAtlasReference(page, base, named) {
     assert.equal(request.headers().authorization, 'Bearer fixture-token');
     assert.equal(request.headers()['x-memoire-data-workspace'], 'default');
     if (action === 'enexia-capabilities') {
-      return route.fulfill({ json: workflows ? { enabled: true, workflows: true, activity: true } : { enabled: true } });
+      return route.fulfill({ json: workflows ? { enabled: true, workflows: true, activity: true,
+        discovery: [{ id: workspaceId, name: 'Pilot team' }] } : { enabled: true } });
     }
     assert.equal(request.method(), 'POST');
+    if (action === 'enexia-search') {
+      const body = request.postDataJSON();
+      assert.equal(body.workspaceId, workspaceId);
+      if (body.query === 'denied') return route.fulfill({ status: 403, json: { error: 'private denial' } });
+      assert.deepEqual(body, { workspaceId, query: 'comparison' });
+      return route.fulfill({ json: { items: [
+        { source: 'atlas', id: assetId, version: 3, title, category: 'Report', domain: 'Market' },
+        { source: 'memoire', id, version: null, title: 'Comparison lesson', category: 'lesson', domain: null },
+      ] } });
+    }
     if (action === 'enexia-center') {
       assert.ok(workflows);
       const body = request.postDataJSON();
@@ -172,6 +183,26 @@ export async function checkAtlasReference(page, base, named) {
   await empty.waitFor();
   assert.deepEqual(mutations, ['watch', 'remove', 'watch', 'remove']);
   console.log('Atlas watch opt-in, refresh, deduplication, scoped removal and revoked access verified.');
+  await page.keyboard.press('Control+k');
+  const local = page.getByRole('dialog', { name: 'Search Memoire' });
+  await local.getByRole('textbox', { name: 'Search Memoire' }).fill('comparison');
+  assert.ok(!calls.includes('enexia-search'));
+  await local.getByRole('button', { name: 'Search Enexia', exact: true }).click();
+  const discovery = page.getByRole('dialog', { name: 'Search Enexia', exact: true });
+  await discovery.getByText('Comparison lesson', { exact: true }).waitFor();
+  assert.equal(await discovery.getByRole('listitem').count(), 2);
+  await discovery.getByRole('button', { name: 'Atlas (1)' }).click();
+  assert.equal(await discovery.getByRole('listitem').count(), 1);
+  assert.ok(await discovery.evaluate(node => node.scrollWidth <= node.clientWidth));
+  await discovery.getByRole('textbox', { name: 'Knowledge query' }).fill('denied');
+  assert.equal(await discovery.getByRole('listitem').count(), 0);
+  await discovery.getByRole('button', { name: 'Search', exact: true }).click();
+  await discovery.getByText(/Search unavailable/).waitFor();
+  assert.doesNotMatch(await discovery.innerText(), /private denial|Comparison lesson/);
+  await discovery.getByRole('button', { name: 'Close', exact: true }).click();
+  await local.getByRole('button', { name: 'Close search', exact: true }).click();
+  await local.waitFor({ state: 'hidden' });
+  console.log('Unified search opt-in, mobile layout, source filtering and redaction verified.');
   const history = await page.evaluate(() => JSON.stringify([localStorage, sessionStorage, location.href, window.history.state]));
   assert.ok(!history.includes(title) && !history.includes(assetId));
   console.log('Atlas version, focus invalidation, access denial and in-memory preview verified.');

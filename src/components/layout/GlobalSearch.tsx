@@ -1,3 +1,4 @@
+import { MemoireDiscovery } from '../../features/vault/MemoireDiscovery';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Compass, CornerDownLeft, Search, X } from 'lucide-react';
@@ -26,8 +27,7 @@ import type { SalesWorkspaceData } from '../../services/workspaceData';
  * The workspace the app has already loaded - customers, deals - plus the
  * surfaces themselves, so "collections", "margin", "settings" and "vault" are
  * one keystroke away from anywhere without any of them being a nav row. It
- * reads the same cached workspace every page reads; it fetches nothing of its
- * own and computes no second answer.
+ * reads the same cached workspace every page reads; the explicit Search Enexia action is a separate, scoped lookup.
  *
  * ## What it deliberately is not
  *
@@ -274,11 +274,12 @@ export function GlobalSearch({ open, onClose }: { open: boolean; onClose: () => 
         </div>
 
         <div className="max-h-[52vh] overflow-y-auto overscroll-contain p-2">
+          {!sampleDataActive && <MemoireDiscovery query={query} />}
           {!query.trim() && (
             <p className="px-3 py-6 text-center text-sm leading-6 text-gray-500">
               Type a customer, a deal, where you want to go, or what to do - "add lead", "overdue payments".
               <br />
-              <span className="text-xs">Everything is searched on this device.</span>
+              <span className="text-xs">Typing searches this device.</span>
             </p>
           )}
 
