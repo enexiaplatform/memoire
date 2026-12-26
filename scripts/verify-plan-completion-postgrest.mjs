@@ -53,11 +53,11 @@ if (!sql("select to_regclass('public.organization_memberships')"))
 sql(readFileSync('scripts/staging/enexia-reference-watches.sql', 'utf8'));
 sql(readFileSync('scripts/staging/enexia-discovery.sql', 'utf8'));
 sql(readFileSync('enexia/administration.sql', 'utf8'));
+sql(readFileSync('scripts/staging/enexia-administration-hook.sql', 'utf8'));
 
 execFileSync('docker', [
   'run', '-d', '--name', 'plan-completion-postgrest', '--network', 'host',
   '-e', 'PGRST_DB_URI=postgres://authenticator:fixture@127.0.0.1:55432/postgres',
-  '-e', 'PGRST_DB_PRE_REQUEST=public.enexia_pre_request',
   '-e', 'PGRST_DB_ANON_ROLE=anon', '-e', 'PGRST_DB_SCHEMAS=public',
   '-e', 'PGRST_SERVER_PORT=3300', '-e', 'PGRST_JWT_SECRET=' + secret,
   'postgrest/postgrest:v13.0.7',
