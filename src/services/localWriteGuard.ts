@@ -1,3 +1,4 @@
+import { defaultWorkspaceKey } from './activeWorkspaceScope.ts';
 import { isRestoreInProgress } from './restoreJournal.ts';
 import { reportClientOperationalEvent } from './clientTelemetry.ts';
 import { getWorkspaceBrowserStorage, resolveWorkspaceStorage, type WorkspaceBrowserScope } from './workspaceBrowserStorage.ts';
@@ -221,4 +222,22 @@ function describe(reason: LocalWriteFailureReason, key: string): string {
 function dispatch(name: string, detail: LocalWriteFailure | null) {
   if (typeof window === 'undefined' || typeof window.dispatchEvent !== 'function') return;
   window.dispatchEvent(new CustomEvent(name, { detail }));
+}
+
+/** The login preference must be readable before any data workspace is active.
+ * Surface a refused or silently dropped write to the workspace picker. */
+export function saveDefaultWorkspace(ownerId: string, workspaceId: string | null) {
+  const storage = resolveWorkspaceStorage();
+  if (!storage || isRestoreInProgress(storage)) throw new Error('Workspace preferences unavailable.');
+  const key = `${defaultWorkspaceKey}:${ownerId}`;
+  if (workspaceId === null) storage.removeItem(key);
+  else {
+    if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(workspaceId)) {
+      throw new Error('Workspace selection is invalid.');
+    }
+    storage.setItem(key, workspaceId.toLowerCase());
+  }
+  if (storage.getItem(key) !== (workspaceId?.toLowerCase() ?? null)) {
+    throw new Error('Workspace preference was not saved.');
+  }
 }

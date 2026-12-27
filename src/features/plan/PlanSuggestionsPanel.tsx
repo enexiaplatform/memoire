@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Lightbulb, Plus, X } from 'lucide-react';
+import { ChevronDown, Lightbulb, Plus, X } from 'lucide-react';
 import {
   planSuggestionKindLabel,
   planSuggestionKindTone,
@@ -42,20 +42,18 @@ export function PlanSuggestionsPanel({
     // operator has already planned - worth offering, not worth reading past
     // every time the page opens. The summary carries the only two things that
     // decide whether to open it: how many, and how many are risks.
-    <details className="rounded-panel bg-white shadow-panel">
-      <summary className="cursor-pointer list-none p-4">
+    <details className="group rounded-panel bg-white shadow-panel">
+      <summary className="cursor-pointer list-none px-4 py-2">
         <span className="flex flex-wrap items-center gap-2">
           <Lightbulb className="h-4 w-4 text-brand-blue" />
           <span className="text-sm font-bold text-navy">Suggested for this week ({suggestions.length})</span>
-          <span className="text-xs text-gray-500">
-            {alertCount > 0
-              ? `${alertCount} of those come from what is at risk right now. Nothing is on your plan until you put it there.`
-              : 'Nothing here is on your plan until you put it there.'}
-          </span>
+          {alertCount > 0 && <span className="text-xs text-gray-500">{alertCount} at risk</span>}
+          <ChevronDown aria-hidden="true" className="ml-auto h-4 w-4 group-open:rotate-180" />
         </span>
       </summary>
 
       <div className="border-t border-line p-4">
+      <p className="mb-2 text-xs text-gray-500">Nothing here is on your plan until you put it there.</p>
       <div className="flex justify-end">
         <button
           type="button"

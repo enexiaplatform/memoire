@@ -1,4 +1,5 @@
-import { nativeWorkspacesEnabled, openWorkspace } from '../../services/activeWorkspaceScope';
+import { saveDefaultWorkspace } from '../../services/localWriteGuard';
+import { nativeWorkspacesEnabled, openWorkspace, readDefaultWorkspace, readWorkspaceSelection } from '../../services/activeWorkspaceScope';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { useAuth } from '../../hooks/useAuth';
@@ -26,6 +27,12 @@ function PersonalWorkspaceDirectory({ userId }: { userId: string }) {
   const [error, setError] = useState('');
   const [creating, setCreating] = useState(false);
   const pending = useRef<{ key: string; id: string } | null>(null);
+  const [preferred, setPreferred] = useState(() => nativeWorkspacesEnabled ? readDefaultWorkspace(userId) : null);
+  const [notice, setNotice] = useState('');
+  const [currentId] = useState(() => {
+    try { return nativeWorkspacesEnabled ? readWorkspaceSelection(userId) : null; }
+    catch { return null; }
+  });
   const activeId = query.get('workspace');
   const active = workspaces.find(workspace => workspace.id === activeId);
   const choices = [existingWorkspace, ...workspaces];
@@ -65,7 +72,7 @@ function PersonalWorkspaceDirectory({ userId }: { userId: string }) {
           <Link to="/app/today" aria-label="Memoire home"><BrandWordmark className="text-xl" /></Link>
           <label className="flex items-center gap-2 text-sm font-semibold">
             <span>Workspace</span>
-            <select className={controlClass} aria-label="Workspace" value={active?.id ?? existingWorkspace.id} onChange={event => {
+            <select className={controlClass} aria-label="Workspace" value={active?.id ?? currentId ?? existingWorkspace.id} onChange={event => {
               if (nativeWorkspacesEnabled) openWorkspace(userId, event.target.value === existingWorkspace.id ? null : event.target.value);
               else if (event.target.value === existingWorkspace.id) navigate('/app/today');
               else setQuery({ workspace: event.target.value });
@@ -82,11 +89,35 @@ function PersonalWorkspaceDirectory({ userId }: { userId: string }) {
         </div>
         {loading && <p role="status" className="text-sm text-muted">Loading workspaces…</p>}
         {error && <p role="alert" className="text-sm text-tint-red-solid">{error}</p>}
+        {nativeWorkspacesEnabled && !loading && !error && !activeId && (
+          <section className="space-y-2 rounded-panel bg-white p-5 shadow-panel">
+            <label className="flex flex-wrap items-center gap-3 text-sm font-semibold">
+              Default workspace on this browser
+              <select className={controlClass} value={preferred ?? existingWorkspace.id}
+                onChange={event => {
+                  const id = event.currentTarget.value === existingWorkspace.id ? null : event.currentTarget.value;
+                  try {
+                    saveDefaultWorkspace(userId, id);
+                    setPreferred(id);
+                    setNotice('Saved. Open Memoire in a new tab to use this default.');
+                  } catch {
+                    setNotice('Could not save the default. Check browser storage permissions.');
+                  }
+                }}>
+                {preferred && !workspaces.some(item => item.id === preferred) && (
+                  <option value={preferred} disabled>Unavailable workspace</option>
+                )}
+                {choices.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
+              </select>
+            </label>
+            <p role="status" className="text-sm text-muted">{notice || 'Applies to new tabs for this account. Your current tab keeps its workspace.'}</p>
+          </section>
+        )}
         {!loading && !error && active && <WorkspaceRecords key={active.id} userId={userId} workspaceId={active.id} />}
         {!loading && !error && activeId && !active && <p role="alert" className="text-sm text-tint-red-solid">This workspace is unavailable.</p>}
         {!loading && !activeId && <Link to="/app/today" className={ghostPillClass} onClick={event => {
           if (nativeWorkspacesEnabled) { event.preventDefault(); openWorkspace(userId, null); }
-        }}>Open your existing workspace</Link>}
+        }}>Open Personal workspace</Link>}
       </main>
       {creating && <WorkspaceCreateDialog workspaces={choices} sourceId={active?.id ?? existingWorkspace.id} onClose={close} onCreate={create} />}
     </div>
