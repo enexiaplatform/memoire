@@ -1,4 +1,5 @@
-import { nativeWorkspacesEnabled, openWorkspace, readDefaultWorkspace, readWorkspaceSelection, saveDefaultWorkspace } from '../../services/activeWorkspaceScope';
+import { saveDefaultWorkspace } from '../../services/localWriteGuard';
+import { nativeWorkspacesEnabled, openWorkspace, readDefaultWorkspace, readWorkspaceSelection } from '../../services/activeWorkspaceScope';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { useAuth } from '../../hooks/useAuth';

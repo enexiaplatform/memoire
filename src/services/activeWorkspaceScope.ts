@@ -31,23 +31,14 @@ export function dataOwnerForLogin(loginId?: string | null) {
   return loginId && activeScope?.ownerId === loginId ? activeScope.dataOwnerId : loginId;
 }
 
-const defaultKey = 'memoire.default-data-workspace.v1';
+export const defaultWorkspaceKey = 'memoire.default-data-workspace.v1';
 
 export function readDefaultWorkspace(ownerId: string) {
   try {
-    const value = window.localStorage.getItem(`${defaultKey}:${ownerId}`);
+    const value = window.localStorage.getItem(`${defaultWorkspaceKey}:${ownerId}`);
     return value && uuid.test(value) ? value.toLowerCase() : null;
   } catch {
     return null;
-  }
-}
-
-export function saveDefaultWorkspace(ownerId: string, workspaceId: string | null) {
-  const key = `${defaultKey}:${ownerId}`;
-  if (workspaceId === null) window.localStorage.removeItem(key);
-  else {
-    if (!uuid.test(workspaceId)) throw new Error('Workspace selection is invalid.');
-    window.localStorage.setItem(key, workspaceId.toLowerCase());
   }
 }
 

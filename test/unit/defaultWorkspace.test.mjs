@@ -1,6 +1,7 @@
+import { saveDefaultWorkspace } from '../../src/services/localWriteGuard.ts';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { openWorkspace, readWorkspaceSelection, saveDefaultWorkspace } from '../../src/services/activeWorkspaceScope.ts';
+import { openWorkspace, readWorkspaceSelection } from '../../src/services/activeWorkspaceScope.ts';
 
 function storage() {
   const data = new Map();
@@ -38,6 +39,8 @@ test('a default is scoped to a login and does not override an explicit tab choic
   assert.equal(readWorkspaceSelection('one'), id);
   browser.sessionStorage = storage();
   assert.equal(readWorkspaceSelection('one'), null);
+  browser.localStorage.setItem = () => {};
+  assert.throws(() => saveDefaultWorkspace('one', id), /not saved/);
   Object.defineProperty(browser, 'localStorage', { get() { throw new Error('blocked'); } });
   assert.equal(readWorkspaceSelection('three'), null);
 });
