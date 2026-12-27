@@ -1,4 +1,4 @@
-import { useMemo, useState, type ReactNode } from 'react';
+import { useId, useMemo, useState, type ReactNode } from 'react';
 import { Link } from 'react-router-dom';
 import { ArrowDown, Check, ChevronDown, Clock3, Plus, RotateCcw, X } from 'lucide-react';
 import { Segmented } from '../../components/ui/daylight';
@@ -67,6 +67,9 @@ export function CommitmentLedgerPanel({
   onShowOnBoard?: (dateKey: string) => void;
 }) {
   const ledger = useCommitmentLedger();
+  const listId = useId();
+  const [expanded, setExpanded] = useState(false);
+  const showDetails = !boardWindow || expanded;
   const [composerOpen, setComposerOpen] = useState(false);
   const [rescheduling, setRescheduling] = useState<string>('');
   const [showSettled, setShowSettled] = useState(false);
@@ -122,7 +125,7 @@ export function CommitmentLedgerPanel({
   const showGroupLabels = !fold || listedGroupCount > 1;
 
   return (
-    <section className="rounded-panel bg-white px-5 py-4 shadow-panel" aria-label={title}>
+    <section className={boardWindow ? 'rounded-panel bg-white px-4 py-2 shadow-panel' : 'rounded-panel bg-white px-5 py-4 shadow-panel'} aria-label={title}>
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2">
           <Clock3 className="h-4 w-4 text-brand-blue" />
@@ -133,21 +136,36 @@ export function CommitmentLedgerPanel({
             </span>
           )}
         </div>
-        {showComposer && (
-          <button
-            type="button"
-            onClick={() => setComposerOpen((open) => !open)}
-            className="inline-flex items-center gap-1 rounded-full border border-gray-200 px-3 py-1.5 text-xs font-bold text-gray-700 hover:bg-gray-50"
-          >
-            <Plus className="h-3.5 w-3.5" />
-            Record a commitment
-          </button>
-        )}
+        <div className="flex flex-wrap items-center gap-2">
+          {boardWindow && (
+            <button type="button" aria-expanded={expanded} aria-controls={listId}
+              onClick={() => setExpanded(value => !value)}
+              className="inline-flex items-center gap-1 rounded-full px-2 py-1.5 text-xs font-bold text-brand-blue hover:bg-gray-50">
+              {expanded ? 'Hide list' : 'Show list'}
+              <ChevronDown aria-hidden="true" className={`h-4 w-4 ${expanded ? 'rotate-180' : ''}`} />
+            </button>
+          )}
+          {showComposer && (
+            <button
+              type="button"
+              onClick={() => setComposerOpen((open) => !open)}
+              className="inline-flex items-center gap-1 rounded-full border border-gray-200 px-3 py-1.5 text-xs font-bold text-gray-700 hover:bg-gray-50"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              Record a commitment
+            </button>
+          )}
+        </div>
       </div>
+      {!showDetails && (ledger.groups.overdue.length > 0 || ledger.groups.dueToday.length > 0) && (
+        <p className="text-xs font-semibold text-red-700">
+          {ledger.groups.overdue.length} overdue · {ledger.groups.dueToday.length} due today
+        </p>
+      )}
 
       {/* Who owes what. Offered only once there is more than one party to tell
           apart - a ledger of your own promises does not need a filter saying so. */}
-      {openCount > 0 && [partyCounts.self, partyCounts.customer, partyCounts.internal].filter((count) => count > 0).length > 1 && (
+      {showDetails && openCount > 0 && [partyCounts.self, partyCounts.customer, partyCounts.internal].filter((count) => count > 0).length > 1 && (
         <Segmented
           className="mt-3"
           label="Who owes it"
@@ -177,114 +195,116 @@ export function CommitmentLedgerPanel({
         />
       )}
 
-      {fold && <PlanBoardFold fold={fold} onExpand={() => setShowBoardItems(true)} />}
-      {boardWindow && showBoardItems && openCount > 0 && (
-        <button
-          type="button"
-          onClick={() => setShowBoardItems(false)}
-          className="mt-3 text-xs font-bold text-brand-blue hover:underline"
-        >
-          Fold the ones already on the week
-        </button>
-      )}
-
-      {ledger.loading && openCount === 0 ? (
-        <p className="mt-4 text-xs text-gray-400">Loading commitments…</p>
-      ) : openCount === 0 ? (
-        <p className="mt-4 text-sm leading-6 text-gray-500">
-          Nothing is promised right now. A commitment is what Memoire watches: what happens next, who owes it, and by
-          when.
-        </p>
-      ) : listedCount === 0 ? (
-        /* Every open promise is on the week below. Saying so beats an empty
-           panel, which would read as "nothing is promised" directly above a
-           board full of promises. */
-        null
-      ) : (
-        <div className="mt-3 space-y-4">
-          {/* One heading for the whole remainder, rather than qualifying every
-              group. The groups themselves are relative to today - overdue,
-              due today, coming up - while "on the week shown" is relative to
-              the board, and folding those two ideas into each label produced
-              "Later than this week" above a promise dated *before* the week the
-              board had been paged to. */}
-          {fold && (
-            <p className="text-[11px] font-bold uppercase tracking-[0.14em] text-gray-400">
-              Not shown on the board ({listedCount})
-            </p>
-          )}
-          <CommitmentGroup
-            label="Overdue"
-            tone="text-red-700"
-            items={groups.overdue}
-            limit={limit}
-            rescheduling={rescheduling}
-            onReschedule={setRescheduling}
-            onShowOnBoard={onShowOnBoard}
-            showLabel={showGroupLabels}
-            ledger={ledger}
-          />
-          <CommitmentGroup
-            label="Due today"
-            tone="text-navy"
-            items={groups.dueToday}
-            limit={limit}
-            rescheduling={rescheduling}
-            onReschedule={setRescheduling}
-            onShowOnBoard={onShowOnBoard}
-            showLabel={showGroupLabels}
-            ledger={ledger}
-          />
-          <CommitmentGroup
-            label="Coming up"
-            tone="text-gray-600"
-            items={groups.upcoming}
-            limit={limit}
-            rescheduling={rescheduling}
-            onReschedule={setRescheduling}
-            onShowOnBoard={onShowOnBoard}
-            showLabel={showGroupLabels}
-            ledger={ledger}
-          />
-          <CommitmentGroup
-            label="No date yet"
-            tone="text-amber-700"
-            items={groups.undated}
-            limit={limit}
-            rescheduling={rescheduling}
-            onReschedule={setRescheduling}
-            onShowOnBoard={onShowOnBoard}
-            showLabel={showGroupLabels}
-            ledger={ledger}
-          />
-        </div>
-      )}
-
-      {groups.settled.length > 0 && (
-        <div className="mt-4 border-t border-gray-100 pt-3">
+      <div id={listId} hidden={!showDetails}>
+        {fold && <PlanBoardFold fold={fold} onExpand={() => setShowBoardItems(true)} />}
+        {boardWindow && showBoardItems && openCount > 0 && (
           <button
             type="button"
-            onClick={() => setShowSettled((open) => !open)}
-            className="inline-flex items-center gap-1 text-xs font-bold text-gray-500 hover:text-brand-blue"
+            onClick={() => setShowBoardItems(false)}
+            className="mt-3 text-xs font-bold text-brand-blue hover:underline"
           >
-            <ChevronDown className={`h-3.5 w-3.5 transition ${showSettled ? 'rotate-180' : ''}`} />
-            {groups.settled.length} settled
+            Fold the ones already on the week
           </button>
-          {showSettled && (
-            <ul className="mt-2 space-y-1 text-xs leading-5 text-gray-400">
-              {groups.settled.slice(0, 20).map((commitment) => (
-                <li key={commitment.id} className="flex items-baseline gap-2">
-                  <span className={commitment.status === 'completed' ? 'text-emerald-600' : 'text-gray-400'}>
-                    {commitment.status === 'completed' ? 'Kept' : 'Cancelled'}
-                  </span>
-                  <span className="line-through">{commitment.commitmentText}</span>
-                  <span className="ml-auto shrink-0">{commitment.accountName}</span>
-                </li>
-              ))}
-            </ul>
-          )}
-        </div>
-      )}
+        )}
+
+        {ledger.loading && openCount === 0 ? (
+          <p className="mt-4 text-xs text-gray-400">Loading commitments…</p>
+        ) : openCount === 0 ? (
+          <p className="mt-4 text-sm leading-6 text-gray-500">
+            Nothing is promised right now. A commitment is what Memoire watches: what happens next, who owes it, and by
+            when.
+          </p>
+        ) : listedCount === 0 ? (
+          /* Every open promise is on the week below. Saying so beats an empty
+             panel, which would read as "nothing is promised" directly above a
+             board full of promises. */
+          null
+        ) : (
+          <div className="mt-3 space-y-4">
+            {/* One heading for the whole remainder, rather than qualifying every
+                group. The groups themselves are relative to today - overdue,
+                due today, coming up - while "on the week shown" is relative to
+                the board, and folding those two ideas into each label produced
+                "Later than this week" above a promise dated *before* the week the
+                board had been paged to. */}
+            {fold && (
+              <p className="text-[11px] font-bold uppercase tracking-[0.14em] text-gray-400">
+                Not shown on the board ({listedCount})
+              </p>
+            )}
+            <CommitmentGroup
+              label="Overdue"
+              tone="text-red-700"
+              items={groups.overdue}
+              limit={limit}
+              rescheduling={rescheduling}
+              onReschedule={setRescheduling}
+              onShowOnBoard={onShowOnBoard}
+              showLabel={showGroupLabels}
+              ledger={ledger}
+            />
+            <CommitmentGroup
+              label="Due today"
+              tone="text-navy"
+              items={groups.dueToday}
+              limit={limit}
+              rescheduling={rescheduling}
+              onReschedule={setRescheduling}
+              onShowOnBoard={onShowOnBoard}
+              showLabel={showGroupLabels}
+              ledger={ledger}
+            />
+            <CommitmentGroup
+              label="Coming up"
+              tone="text-gray-600"
+              items={groups.upcoming}
+              limit={limit}
+              rescheduling={rescheduling}
+              onReschedule={setRescheduling}
+              onShowOnBoard={onShowOnBoard}
+              showLabel={showGroupLabels}
+              ledger={ledger}
+            />
+            <CommitmentGroup
+              label="No date yet"
+              tone="text-amber-700"
+              items={groups.undated}
+              limit={limit}
+              rescheduling={rescheduling}
+              onReschedule={setRescheduling}
+              onShowOnBoard={onShowOnBoard}
+              showLabel={showGroupLabels}
+              ledger={ledger}
+            />
+          </div>
+        )}
+
+        {groups.settled.length > 0 && (
+          <div className="mt-4 border-t border-gray-100 pt-3">
+            <button
+              type="button"
+              onClick={() => setShowSettled((open) => !open)}
+              className="inline-flex items-center gap-1 text-xs font-bold text-gray-500 hover:text-brand-blue"
+            >
+              <ChevronDown className={`h-3.5 w-3.5 transition ${showSettled ? 'rotate-180' : ''}`} />
+              {groups.settled.length} settled
+            </button>
+            {showSettled && (
+              <ul className="mt-2 space-y-1 text-xs leading-5 text-gray-400">
+                {groups.settled.slice(0, 20).map((commitment) => (
+                  <li key={commitment.id} className="flex items-baseline gap-2">
+                    <span className={commitment.status === 'completed' ? 'text-emerald-600' : 'text-gray-400'}>
+                      {commitment.status === 'completed' ? 'Kept' : 'Cancelled'}
+                    </span>
+                    <span className="line-through">{commitment.commitmentText}</span>
+                    <span className="ml-auto shrink-0">{commitment.accountName}</span>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        )}
+      </div>
     </section>
   );
 }
