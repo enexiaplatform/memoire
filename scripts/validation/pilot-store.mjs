@@ -93,6 +93,7 @@ export async function prepareStore({ teams, organizations, issuer }) {
       insert into public.opportunities(user_id,title) values ('${userId}','Pilot opportunity ${index}');
       insert into enexia_private.routes(org_id,provider_id,workflow_id,workspace_id)
         values ('${localId}','${providerId}','${workflowId}','${workspaceId}'),
+               ('${localId}','${providerId}','enexia.agent.review.v1','${workspaceId}'),
                ('${localId}','${providerId}','enexia.entities.v1','${workspaceId}'),
                ('${localId}','${providerId}','${searchId}','${workspaceId}');
       insert into enexia_private.discovery_keys(org_id,provider_id,workspace_id,key_hash)
@@ -132,6 +133,21 @@ export async function prepareStore({ teams, organizations, issuer }) {
       const query = "update enexia_private.copilot_usage set daily=29, minute_start=now()-interval '1 minute' "
         + "where org_id='" + localId + "' and user_id='" + userId + "' returning 1;";
       assert.equal(sql(query), '1');
+    },
+    expireAgent(index) {
+      const { localId, userId } = records[index];
+      const query = "update enexia_private.agent_runs set expires_at=now()-interval '1 second' "
+        + "where org_id='" + localId + "' and user_id='" + userId + "' and state='pending' returning 1;";
+      assert.equal(sql(query), '1');
+    },
+    fillWatches(index) {
+      const { localId, providerId, userId } = records[index];
+      const space = teams[index].pin.workspaceId;
+      const ids = sql(`insert into enexia_private.watches(user_id,org_id,provider_id,workflow_id,workspace_id,asset_id,version)
+        select '${userId}','${localId}','${providerId}','${workflowId}','${space}',gen_random_uuid(),1
+        from generate_series(1,4) returning id;`).split('\n').map(uuid);
+      assert.equal(ids.length, 4);
+      return () => sql('delete from enexia_private.watches where id in (' + ids.map(id => "'" + id + "'").join(',') + ');');
     },
     expireLaunch(index) {
       const { localId } = records[index];

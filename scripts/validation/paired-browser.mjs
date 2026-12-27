@@ -83,8 +83,8 @@ export async function pairedBrowser({ origin, pilot, send, north, south, failEvi
           }
           assert.equal(req.method(), 'POST');
           const allowed = local
-            ? ['/api/commercial?resource=enexia-links', '/api/commercial?resource=enexia-insights', '/api/commercial?resource=enexia-copilot']
-            : ['/api/enexia/links', '/api/enexia/insights', '/api/enexia/copilot'];
+            ? ['/api/commercial?resource=enexia-links', '/api/commercial?resource=enexia-insights', '/api/commercial?resource=enexia-copilot', '/api/commercial?resource=enexia-agents']
+            : ['/api/enexia/links', '/api/enexia/insights', '/api/enexia/copilot', '/api/enexia/agents'];
           assert.ok(allowed.includes(path));
           const all = await req.allHeaders();
           assert.equal(new URL(req.frame().url()).origin, site);
@@ -151,6 +151,15 @@ export async function pairedBrowser({ origin, pilot, send, north, south, failEvi
       await panel.getByText('Review due soon').waitFor();
       assert.equal(traffic.filter(([op]) => op === 'attach').length, 1);
       await exerciseCopilot(panel, traffic);
+      const agent = panel.getByRole('region', { name: 'Review agent' });
+      await button(agent, 'Preview watches').click();
+      await button(agent, 'Cancel proposal').click();
+      await agent.getByText(/Proposal cancelled/).waitFor();
+      assert.equal(traffic.filter(([op]) => op === 'approve').length, 0);
+      await button(agent, 'Preview watches').click();
+      await button(agent, 'Approve watches').click();
+      await agent.getByText(/Added 1 watch/).waitFor();
+      assert.equal(traffic.filter(([op]) => op === 'approve').length, 1);
       reviseOnRead();
       await button(panel, 'Back to links').click();
       await panel.getByRole('alert').waitFor();
@@ -169,6 +178,12 @@ export async function pairedBrowser({ origin, pilot, send, north, south, failEvi
       await panel.getByText('Review due soon').click();
       await panel.getByText(/Pilot reference/).waitFor();
       await exerciseCopilot(panel, traffic);
+      const agent = panel.getByRole('region', { name: 'Review agent' });
+      await button(agent, 'Preview watches').click();
+      await agent.getByText(/Already watching all/).waitFor();
+      assert.equal(await button(agent, 'Approve watches').count(), 0);
+      await button(agent, 'Check workflow status').click();
+      await agent.getByText(/Already watching all/).waitFor();
       await button(panel, 'Back to links').click();
       await button(panel, 'Remove link').click();
       await button(panel, 'Confirm removal').click();
@@ -178,6 +193,6 @@ export async function pairedBrowser({ origin, pilot, send, north, south, failEvi
     await visit('memoire', north, a.pin, 1366, async panel => {
       await panel.getByText('No records linked to this version.').waitFor();
     });
-    console.log('PASS paired Chrome UI with Copilot consent, draft preview, real handlers, two organizations, policy revision in flight, transport recovery and exactly one link mutation per action');
+    console.log('PASS paired Chrome UI with agent preview, cancellation, explicit approval, Copilot consent, draft preview, real handlers, two organizations, policy revision in flight, transport recovery and exactly one link mutation per action');
   } finally { await browser.close(); }
 }

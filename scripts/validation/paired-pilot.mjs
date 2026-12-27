@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { reviewAgent } from '../../enexia/agents.mjs';
 import { copilotSchema, fingerprint } from '../../enexia/copilot.mjs';
 import { checkRelease } from '../enexia-release.mjs';
 import { fixture } from '../enexia-idp-fixture.mjs';
@@ -17,7 +18,7 @@ const here = new URL('../../', import.meta.url);
 const atlas = new URL('.local/enexia-atlas/', here);
 const git = (root, ...args) => execFileSync('git', args, { cwd: fileURLToPath(root), encoding: 'utf8' }).trim();
 const sha = git(atlas, 'rev-parse', 'HEAD');
-assert.equal(sha, '335c88e7ee972519febbcce4b7dffa77842197b8', 'Update the pilot binding with the reviewed Atlas commit');
+assert.equal(sha, '3af559d58e8e7656bfdda276072c55e24fec42cd', 'Update the pilot binding with the reviewed Atlas commit');
 assert.equal(git(atlas, 'status', '--porcelain', '--untracked-files=no'), '');
 const release = checkRelease(here);
 assert.deepEqual(checkRelease(atlas), release);
@@ -256,7 +257,12 @@ async function login(index, send) {
     method: 'POST', headers: { cookie, origin: pilot.origin, 'content-type': 'application/json' },
     body: JSON.stringify(input),
   });
-  return { ask, atlasAsk, reader, me, center, atlasInbox, search, select, discover, manage, atlasAdmin, links, backlinks,
+  const agent = input => operation('agents', input);
+  const atlasAgent = input => pilot.send(pilot.origin + '/api/enexia/agents', {
+    method: 'POST', headers: { cookie, origin: pilot.origin, 'content-type': 'application/json' },
+    body: JSON.stringify(input),
+  });
+  return { agent, atlasAgent, ask, atlasAsk, reader, me, center, atlasInbox, search, select, discover, manage, atlasAdmin, links, backlinks,
     entities, review, insights, atlasInsights, browser: { cookie, token: session.access_token } };
 }
 
@@ -310,6 +316,13 @@ try {
   assert.equal((await north.reader.capabilities()).copilot, 'groq');
   assert.equal((await (await north.me()).json()).workspaces[0].copilot, 'groq');
   assert.equal((await south.reader.capabilities()).copilot, undefined);
+  assert.equal((await north.reader.capabilities()).agentSpaces, undefined);
+  assert.equal((await north.atlasAdmin({ action: 'toggle', revision: 17, key: 'agents', enabled: true })).status, 200);
+  assert.deepEqual((await north.reader.capabilities()).agentSpaces, [teams[0].pin.workspaceId]);
+  assert.equal((await (await north.me()).json()).workspaces[0].agents, true);
+  assert.equal((await south.reader.capabilities()).agentSpaces, undefined);
+  const [original] = await north.reader.workflow({ action: 'sync' });
+  await north.reader.workflow({ action: 'remove', id: original.id });
   await pairedBrowser({
     origin, pilot, send, north, south,
     failEvidence: flag => { failEvidence = flag; },
@@ -323,6 +336,10 @@ try {
       };
     },
   });
+  const replaced = await north.reader.workflow({ action: 'sync' });
+  assert.equal(replaced.length, 1);
+  assert.notEqual(replaced[0].id, original.id);
+  assert.equal(replaced[0].assetId, teams[0].pin.assetId);
   assert.equal(generations, 2);
   assert.equal(afterList, undefined);
   assert.equal(failEvidence, false);
@@ -727,6 +744,7 @@ async function verifyInsights(north, south, attach) {
   assert.deepEqual((await read(south.insights)).records, []);
   console.log('PASS paired evidence review, five record kinds, conflicting releases and organization isolation');
   await verifyCopilot(north, south, initial, report);
+  const pending = await verifyAgent(north, south, report);
 
   const { revision } = await (await north.manage()).json();
   const toggle = (revision, enabled) => north.manage({ action: 'toggle', key: 'insights', revision, enabled });
@@ -737,7 +755,13 @@ async function verifyInsights(north, south, attach) {
   assert.equal((await north.reader.capabilities()).insights, undefined);
   assert.equal((await south.insights()).status, 200);
   assert.equal((await toggle(revision + 1, true)).status, 200);
+  assert.equal((await north.atlasAgent(pending)).status, 404, 'policy revision invalidates pending approvals');
+  const renew = { ...north.review(), schema: reviewAgent, action: 'propose', digest: pending.digest,
+    topic: pending.topic, records: pending.records };
+  const latest = await (await north.agent(renew)).json();
+  assert.equal(latest.run.state, 'pending');
   await teams[0].withdraw(other);
+  assert.equal((await north.agent({ ...pending, id: latest.run.id })).status, 404, 'withdrawn evidence cannot be watched');
   assert.deepEqual(await read(north.insights), initial);
   assert.deepEqual(await read(north.atlasInsights), initial);
   console.log('PASS insight policy independent of linking and revoked comparison contributes no title or signal');
@@ -797,4 +821,70 @@ async function verifyCopilot(north, south, initial, report) {
   assert.deepEqual(await read(north.ask(local)), brief);
   assert.equal((await (await north.backlinks()).json()).items.length, 5);
   console.log('PASS paired Copilot with isolated grants, projected model input, live revocation and one shared daily budget');
+}
+
+async function verifyAgent(north, south, report) {
+  const base = { ...north.review(), schema: reviewAgent, digest: await fingerprint(report) };
+  const status = { ...base, action: 'status' };
+  const proposal = { ...base, action: 'propose', topic: 'risks', records: [0] };
+  const approve = id => ({ ...proposal, action: 'approve', id, approved: true });
+  const sync = () => north.reader.workflow({ action: 'sync' });
+  const read = async (promise, expected) => {
+    const response = await promise;
+    assert.equal(response.status, 200, 'agent ' + expected);
+    assert.match(response.headers.get('cache-control'), /no-store/);
+    const result = await response.json();
+    assert.doesNotMatch(JSON.stringify(result), /Pilot|Independent assessment|assetId|provider|Private|Hidden detail/);
+    assert.equal(result.schema, reviewAgent);
+    assert.equal(result.digest, base.digest);
+    assert.equal(result.run.state, expected);
+    return result.run;
+  };
+  const initial = await sync();
+  assert.equal(initial.length, 1);
+  const modelCalls = generations;
+  assert.equal((await north.agent({ ...proposal, userId: organizations[1].userId })).status, 400);
+  assert.equal((await north.atlasAgent({ ...proposal, steps: [] })).status, 400);
+  const foreign = { ...proposal, workspaceId: teams[1].pin.workspaceId };
+  assert.equal((await north.agent(foreign)).status, 404);
+  assert.equal((await north.atlasAgent(foreign)).status, 404);
+  const first = await read(north.agent(proposal), 'pending');
+  assert.deepEqual(first.steps, [{ source: 0, existing: true }, { source: 1, existing: false }]);
+  assert.deepEqual(await read(north.atlasAgent(status), 'pending'), first);
+  assert.deepEqual(await sync(), initial);
+  assert.equal((await south.agent(approve(first.id))).status, 403);
+  assert.equal((await south.atlasAgent(approve(first.id))).status, 404);
+  assert.equal((await north.agent({ ...approve(first.id), approved: false })).status, 400);
+  assert.equal((await north.atlasAgent({ ...approve(first.id), topic: 'brief' })).status, 404);
+  await read(north.atlasAgent({ ...base, action: 'cancel', id: first.id }), 'cancelled');
+  assert.equal((await north.agent(approve(first.id))).status, 404);
+
+  const short = await read(north.atlasAgent(proposal), 'pending');
+  store.expireAgent(0);
+  assert.equal((await north.agent(approve(short.id))).status, 404);
+  await read(north.atlasAgent(status), 'expired');
+  const clear = store.fillWatches(0);
+  try {
+    const full = await read(north.agent(proposal), 'blocked');
+    assert.equal((await north.atlasAgent(approve(full.id))).status, 404);
+  } finally { clear(); }
+  assert.deepEqual(await sync(), initial);
+  const old = await read(north.agent(proposal), 'pending');
+  const fresh = await read(north.atlasAgent(proposal), 'pending');
+  assert.equal((await north.agent(approve(old.id))).status, 404);
+  const decision = approve(fresh.id);
+  const [a, b] = await Promise.all([read(north.agent(decision), 'completed'), read(north.atlasAgent(decision), 'completed')]);
+  assert.deepEqual(a, b);
+  assert.deepEqual(await read(north.agent(status), 'completed'), a);
+  const updated = await sync();
+  assert.equal(updated.length, 2);
+  const added = updated.find(w => w.id !== initial[0].id);
+  assert.equal(added.state, 'due');
+  assert.notEqual(added.assetId, initial[0].assetId);
+  await north.reader.workflow({ action: 'remove', id: added.id });
+  assert.deepEqual(await read(north.atlasAgent(decision), 'completed'), a);
+  assert.deepEqual(await sync(), initial, 'old approvals must not recreate removed watches');
+  assert.equal(generations, modelCalls, 'orchestration cannot invoke the model');
+  console.log('PASS agent workflow across both hosts, two organizations, expiration, capacity, cancellation and concurrent approvals');
+  return approve((await read(north.agent(proposal), 'pending')).id);
 }
