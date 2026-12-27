@@ -87,10 +87,10 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: enexiaplatform/atlas
-          ref: 63f9f06c36dd84ed89ac4dae89ab6e91a9f9adb2
+          ref: 30d3efd75052fc6cab4f17d040ed2b0c4fe3863f
           path: .local/enexia-atlas
           persist-credentials: false
-      - name: Validate Enexia Phases 1–9 against the isolated database
+      - name: Validate Enexia Phases 1–10 against the isolated database
         env:
           PLAN_TEST_PG_CONTAINER: ${{ job.services.pg.id }}
         run: |

@@ -79,7 +79,7 @@ export async function prepareStore({ teams, organizations, issuer }) {
       insert into public.organization_memberships(org_id,user_id,role) values ('${localId}','${peer}','member'),
         ('${localId}','${ordinary}','member');
       insert into enexia_private.policies(org_id,canonical_id,label,features)
-        values ('${localId}','${id}','Pilot ${index}',array['references','automation','activity','discovery','links']);
+        values ('${localId}','${id}','Pilot ${index}',array['references','automation','activity','discovery','links','insights']);
       insert into enexia_private.policy_clients(org_id,app,digest)
         values ('${localId}','atlas',decode('${atlasHash}','hex')), ('${localId}','memoire',decode('${adminHash}','hex'));
       insert into enexia_private.entitlements(org_id,user_id,role,active,apps,connected)

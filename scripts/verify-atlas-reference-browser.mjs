@@ -45,6 +45,24 @@ export async function checkAtlasReference(page, base, named) {
     } else assert.deepEqual(command, { action: 'list' });
     return route.fulfill({ json: { schema, items: entityChanges.at(-1) === 'attach' ? [edge] : [] } });
   });
+  let reviews = 0;
+  await page.route(/\/api\/commercial\?resource=enexia-insights$/, async route => {
+    const req = route.request();
+    assert.equal(req.method(), 'POST');
+    assert.equal(req.headers().authorization, 'Bearer fixture-token');
+    assert.equal(req.headers()['x-memoire-data-workspace'], 'default');
+    const input = req.postDataJSON();
+    assert.deepEqual(input, { schema: 'enexia.insights.v1', workspaceId,
+      document: { app: 'atlas', kind: 'document', id: assetId, version: reference.version } });
+    if (++reviews > 1) return route.fulfill({ status: 403, json: { error: 'private denial' } });
+    return route.fulfill({ json: {
+      ...input, asOf: new Date().toISOString().slice(0, 10),
+      sources: [{ title, version: 3, reviewDate: null, evidenceCount: 1 },
+        { title: 'Independent assessment', version: 2, reviewDate: null, evidenceCount: 2 }],
+      records: [{ kind: 'account', label: candidate.label, signal: 'mixed',
+        evidence: [{ source: 0, relation: 'supports' }, { source: 1, relation: 'contradicts' }] }],
+    } });
+  });
   let linked = true;
   const other = 'eeeeeeee-aaaa-4444-8111-000000000005';
   const organizations = [{ id, name: 'Pilot team' }, { id: other, name: 'South' }];
@@ -89,7 +107,7 @@ export async function checkAtlasReference(page, base, named) {
     assert.equal(request.headers()['x-memoire-data-workspace'], 'default');
     if (action === 'enexia-capabilities') {
       return route.fulfill({ json: workflows ? { enabled: true, workflows: true, activity: true,
-        discovery: [{ id: workspaceId, name: 'Pilot team' }] } : { enabled: true, linkSpaces: [workspaceId] } });
+        discovery: [{ id: workspaceId, name: 'Pilot team' }] } : { enabled: true, linkSpaces: [workspaceId], insights: true } });
     }
     assert.equal(request.method(), 'POST');
     if (action === 'enexia-search') {
@@ -206,6 +224,20 @@ export async function checkAtlasReference(page, base, named) {
   await links.getByText('Record linked.').waitFor();
   assert.deepEqual(entityChanges, ['attach']);
   assert.ok(await links.evaluate(el => el.scrollWidth <= el.clientWidth));
+  assert.equal(reviews, 0);
+  await links.getByRole('button', { name: 'Review linked evidence' }).click();
+  const evidence = links.getByRole('region', { name: 'Evidence review' });
+  await evidence.getByRole('button', { name: 'Needs review' }).click();
+  await evidence.getByText('Conflicting links').click();
+  await evidence.getByText(/Independent assessment/).waitFor();
+  assert.ok(await links.evaluate(el => el.scrollWidth <= el.clientWidth));
+  await evidence.getByRole('button', { name: 'Recheck' }).click();
+  await links.getByRole('alert').waitFor();
+  assert.equal(await evidence.count(), 0);
+  assert.doesNotMatch(await links.innerText(), /Independent assessment|private denial|Pilot account/);
+  assert.deepEqual(entityChanges, ['attach']);
+  await links.getByRole('button', { name: 'Refresh links' }).click();
+  console.log('Mobile evidence review, explicit request, source details and revocation verified.');
   await links.getByRole('button', { name: 'Remove link' }).click();
   await links.getByRole('button', { name: 'Confirm removal' }).click();
   await links.getByText('Link removed.').waitFor();
