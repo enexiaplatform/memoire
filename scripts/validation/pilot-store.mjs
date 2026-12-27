@@ -127,6 +127,12 @@ export async function prepareStore({ teams, organizations, issuer }) {
           values ('${localId}','${userId}','member',true,array['memoire','atlas'],true);`);
       return { id, providerId, userId, token: signFixture(issuer, { userId, sessionId, providerId }) };
     },
+    lastCopilotSlot(index) {
+      const { localId, userId } = records[index];
+      const query = "update enexia_private.copilot_usage set daily=29, minute_start=now()-interval '1 minute' "
+        + "where org_id='" + localId + "' and user_id='" + userId + "' returning 1;";
+      assert.equal(sql(query), '1');
+    },
     expireLaunch(index) {
       const { localId } = records[index];
       sql(`update enexia_private.launches set expires_at=now()-interval '1 minute' where org_id='${localId}';`);

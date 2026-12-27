@@ -1,4 +1,6 @@
 import { readJson } from '../enexia/transport.mjs';
+import { createCopilot } from '../enexia/copilot-server.mjs';
+import { copilotRequest, reviewFor } from '../enexia/copilot.mjs';
 import { insightRequest, reviewLinks } from '../enexia/insights.mjs';
 import { entityCommand } from '../enexia/entities.mjs';
 import { currentGrant, permits } from '../enexia/administration.mjs';
@@ -47,7 +49,7 @@ async function selectTitle(input, session, storeKey, issuer, apiKey, send) {
 // Browser inputs describe a reference or a personal watch. The authenticated principal,
 // active organization and permitted destination are resolved anew on every read.
 export function createEnexiaExchangeHandler({
-  env = process.env, fetchImpl = fetch, exchangeFactory = createExchange,
+  env = process.env, fetchImpl = fetch, modelFetch = fetch, exchangeFactory = createExchange,
 } = {}) {
   return async (req, res) => {
     res.setHeader('Cache-Control', 'private, no-store');
@@ -55,7 +57,8 @@ export function createEnexiaExchangeHandler({
     res.setHeader('X-Content-Type-Options', 'nosniff');
     const fail = status => res.status(status).json({ error: 'Atlas reference unavailable.' });
     const resource = req.query?.resource;
-    const reviewing = resource === 'enexia-insights';
+    const assisting = resource === 'enexia-copilot';
+    const reviewing = assisting || resource === 'enexia-insights';
     const linking = reviewing || resource === 'enexia-links';
     const probe = resource === 'enexia-capabilities';
     const unavailable = () => probe ? res.status(200).json({ enabled: false }) : fail(404);
@@ -85,7 +88,7 @@ export function createEnexiaExchangeHandler({
         (headers['x-memoire-data-workspace'] !== undefined && headers['x-memoire-data-workspace'] !== 'default')) {
       return fail(403);
     }
-    const limit = enforceRateLimit(req, reviewing ? 'enexia-insights' : linking ? 'enexia-links' : 'enexia-exchange-read',
+    const limit = enforceRateLimit(req, assisting ? 'enexia-copilot' : reviewing ? 'enexia-insights' : linking ? 'enexia-links' : 'enexia-exchange-read',
       null, reviewing ? 15 : 60);
     if (!limit.allowed) return rateLimitExceeded(res, limit);
     const token = typeof headers.authorization === 'string' &&
@@ -95,7 +98,11 @@ export function createEnexiaExchangeHandler({
     if (!probe && !/^application\/json(?:\s*;|$)/i.test(headers['content-type'] || '')) return fail(415);
     if (linking) {
       if (!settings.policy) return unavailable();
-      try { if (reviewing) insightRequest(req.body); else entityCommand('memoire', req.body); } catch { return fail(400); }
+      try {
+        if (assisting) copilotRequest(req.body);
+        else if (reviewing) insightRequest(req.body);
+        else entityCommand('memoire', req.body);
+      } catch { return fail(400); }
     }
     const input = probe ? null : linking ? req.body : selecting ? selection(req.body) : workflow ? workflowInput(req.body, center) : inputFor(operation, req.body);
     if (!probe && !input) return fail(400);
@@ -112,7 +119,8 @@ export function createEnexiaExchangeHandler({
       if (!organizations.some(org => org.id === organizationId && org.providerId === providerId
           && org.apps.includes('memoire') && org.apps.includes('atlas'))) return unavailable();
       if (!await membership(issuer, apiKey, session, fetchImpl)) return fail(403);
-      const feature = reviewing ? 'insights' : linking ? 'links' : search || selecting ? 'discovery'
+      const copilot = createCopilot(env, modelFetch);
+      const feature = assisting ? (input.mode === 'groq' ? 'generation' : 'copilot') : reviewing ? 'insights' : linking ? 'links' : search || selecting ? 'discovery'
         : center ? 'activity' : workflow ? 'automation' : 'references';
       let rights;
       if (settings.policy) {
@@ -140,12 +148,22 @@ export function createEnexiaExchangeHandler({
         if (!exchange.entityRoute(organizationId, workspaceId)) return unavailable();
         if (reviewing) {
           try {
-            const report = await reviewLinks(input, {
+            const load = () => reviewLinks(assisting ? reviewFor(input) : input, {
               read: request => settings.policy(session, { action: 'insights', request }),
               resolve: pin => exchange.call('resolve', principal, pin),
               evidence: batch => exchange.call('evidence', principal, batch),
             });
-            return deliver(report);
+            if (!assisting) return deliver(await load());
+            const answer = await copilot.run(input, {
+              organizationId, rights, load,
+              reserve: command => settings.policy(session, command),
+              check: async () => {
+                if (!await membership(issuer, apiKey, session, fetchImpl)
+                    || !currentGrant(rights, await settings.policy(session), feature)
+                    || expiresAt <= Math.floor(Date.now() / 1000)) throw Error('Access changed');
+              },
+            });
+            return deliver(answer);
           } catch { return unavailable(); }
         }
         // No Memoire record identifier, search term or label ever enters Atlas.
@@ -170,6 +188,7 @@ export function createEnexiaExchangeHandler({
           const linkSpaces = !probe || !permits(rights, 'links') ? [] : routes.filter(r =>
             r.organizationId === organizationId && exchange.entityRoute(organizationId, r.workspaceId)).map(r => r.workspaceId);
           if (probe) return res.status(200).json({ ...(linkSpaces.length ? { linkSpaces } : {}),
+            ...(linkSpaces.length ? copilot.capability(organizationId, rights) : {}),
             ...(linkSpaces.length && permits(rights, 'insights') ? { insights: true } : {}), enabled: permits(rights, 'references') || !!allowed || scopes.length > 0,
             ...(!permits(rights, 'references') ? { references: false } : {}), ...(allowed ? { workflows: true } : {}),
             ...(activity ? { activity: true } : {}), ...(scopes.length ? { discovery: scopes } : {}) });

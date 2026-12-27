@@ -31,6 +31,32 @@ export async function pairedBrowser({ origin, pilot, send, north, south, failEvi
   const label = 'Pilot account 0';
   const errors = [];
 
+  async function exerciseCopilot(panel, traffic) {
+    const area = panel.getByRole('region', { name: 'Enexia Copilot' });
+    await button(area, 'Create local brief').click();
+    await area.getByText('Local brief · no external AI').waitFor();
+    assert.deepEqual(traffic.at(-1), ['local', 200]);
+    await area.getByText('Ask AI about these links').click();
+    const question = area.getByLabel('Question', { exact: true });
+    const consent = area.getByLabel('Share once with Groq');
+    await question.fill('What should I review?');
+    assert.ok(await button(area, 'Ask Copilot').isDisabled());
+    await consent.check();
+    await question.fill('What is the next step?');
+    assert.ok(!await consent.isChecked());
+    await consent.check();
+    await button(area, 'Ask Copilot').click();
+    await area.getByText('Check the evidence first.').waitFor();
+    assert.deepEqual(traffic.at(-1), ['groq', 200]);
+    assert.ok(!await consent.isChecked());
+    await button(area, 'Review follow-up draft').click();
+    const draft = await area.getByLabel('Follow-up draft').inputValue();
+    assert.ok(draft.includes(label) && draft.includes('Pilot reference') && draft.includes('supports'));
+    await button(area, 'Cancel copy').click();
+    assert.equal(await area.getByLabel('Follow-up draft').count(), 0);
+    assert.equal(traffic.filter(([op]) => op === 'groq').length, 1);
+  }
+
   async function visit(host, user, pin, width, task) {
     const local = host === 'memoire';
     const site = local ? origin : pilot.origin;
@@ -57,8 +83,8 @@ export async function pairedBrowser({ origin, pilot, send, north, south, failEvi
           }
           assert.equal(req.method(), 'POST');
           const allowed = local
-            ? ['/api/commercial?resource=enexia-links', '/api/commercial?resource=enexia-insights']
-            : ['/api/enexia/links', '/api/enexia/insights'];
+            ? ['/api/commercial?resource=enexia-links', '/api/commercial?resource=enexia-insights', '/api/commercial?resource=enexia-copilot']
+            : ['/api/enexia/links', '/api/enexia/insights', '/api/enexia/copilot'];
           assert.ok(allowed.includes(path));
           const all = await req.allHeaders();
           assert.equal(new URL(req.frame().url()).origin, site);
@@ -77,7 +103,7 @@ export async function pairedBrowser({ origin, pilot, send, north, south, failEvi
           const body = await response.text();
           assert.doesNotMatch(body, /Hidden detail|Private source|private@example|synthetic outage/);
           if (response.status !== 200) assert.ok(!body.includes(label));
-          traffic.push([req.postDataJSON().action ?? 'insights', response.status]);
+          traffic.push([req.postDataJSON().action ?? req.postDataJSON().mode ?? 'insights', response.status]);
           return route.fulfill({ status: response.status, body, contentType: 'application/json',
             headers: { 'cache-control': cache } });
         } catch (err) {
@@ -124,6 +150,7 @@ export async function pairedBrowser({ origin, pilot, send, north, south, failEvi
       await button(panel, 'Review linked evidence').click();
       await panel.getByText('Review due soon').waitFor();
       assert.equal(traffic.filter(([op]) => op === 'attach').length, 1);
+      await exerciseCopilot(panel, traffic);
       reviseOnRead();
       await button(panel, 'Back to links').click();
       await panel.getByRole('alert').waitFor();
@@ -141,6 +168,7 @@ export async function pairedBrowser({ origin, pilot, send, north, south, failEvi
       await button(panel, 'Review linked evidence').click();
       await panel.getByText('Review due soon').click();
       await panel.getByText(/Pilot reference/).waitFor();
+      await exerciseCopilot(panel, traffic);
       await button(panel, 'Back to links').click();
       await button(panel, 'Remove link').click();
       await button(panel, 'Confirm removal').click();
@@ -150,6 +178,6 @@ export async function pairedBrowser({ origin, pilot, send, north, south, failEvi
     await visit('memoire', north, a.pin, 1366, async panel => {
       await panel.getByText('No records linked to this version.').waitFor();
     });
-    console.log('PASS paired Chrome UI with real handlers, two organizations, policy revision in flight, transport recovery and exactly one link mutation per action');
+    console.log('PASS paired Chrome UI with Copilot consent, draft preview, real handlers, two organizations, policy revision in flight, transport recovery and exactly one link mutation per action');
   } finally { await browser.close(); }
 }

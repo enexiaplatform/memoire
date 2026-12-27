@@ -115,6 +115,8 @@ export function atlasReader(token: string, signal: AbortSignal, send = fetch) {
     const linkSpaces = enabled && Array.isArray(data.linkSpaces) && data.linkSpaces.every(validId)
       ? data.linkSpaces as string[] : [];
     return { enabled, workflows, ...(linkSpaces.length ? { linkSpaces } : {}),
+      ...(linkSpaces.length && data.insights === true && ['local', 'groq'].includes(data.copilot)
+        ? { copilot: data.copilot as 'local' | 'groq' } : {}),
       ...(linkSpaces.length && data.insights === true ? { insights: true } : {}), ...(data?.references === false ? { references: false as boolean } : {}), ...(workflows && data.activity === true ? { activity: true } : {}),
       ...(enabled && Array.isArray(data.discovery) ? { discovery: data.discovery as unknown } : {}) };
   }
