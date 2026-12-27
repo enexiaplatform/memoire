@@ -4,6 +4,7 @@ import { useAuthContext } from '../../auth/authContext';
 import { OrganizationAccess } from '../../auth/organizationAccess';
 import { memoireSession } from '../../auth/workspaceSession';
 import { getFeature } from '../../config/featureRegistry';
+import { atlasReader } from '../../features/vault/atlasReference';
 import { AppSwitcher } from '../../enexia/AppSwitcher';
 import { memoireShell } from '../../enexiaContext';
 import { useDemoWorkspaceMode } from '../../hooks/useDemoWorkspaceMode';
@@ -26,5 +27,9 @@ export function MemoireHome({ openDeals, close }: { openDeals?: number | null; c
   return <AppSwitcher context={memoireShell(demo, !!user, scope?.name)}
     key={JSON.stringify([user?.id, scope?.workspaceId, access?.revision])}
     workspace={access && !demo && session && session.user.id === user?.id
-      ? { ...memoireSession(session.access_token), shortcuts } : undefined} />;
+      ? { ...memoireSession(session.access_token), shortcuts,
+        analytics: !scope ? async signal => {
+          const access = await atlasReader(session.access_token, signal).capabilities();
+          return access.analyticsSpaces ?? [];
+        } : undefined } : undefined} />;
 }
