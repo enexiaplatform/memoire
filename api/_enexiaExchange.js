@@ -1,4 +1,6 @@
 import { readJson } from '../enexia/transport.mjs';
+import { agentRequest } from '../enexia/agents.mjs';
+import { runAgent } from '../enexia/agent-server.mjs';
 import { createCopilot } from '../enexia/copilot-server.mjs';
 import { copilotRequest, reviewFor } from '../enexia/copilot.mjs';
 import { insightRequest, reviewLinks } from '../enexia/insights.mjs';
@@ -58,7 +60,8 @@ export function createEnexiaExchangeHandler({
     const fail = status => res.status(status).json({ error: 'Atlas reference unavailable.' });
     const resource = req.query?.resource;
     const assisting = resource === 'enexia-copilot';
-    const reviewing = assisting || resource === 'enexia-insights';
+    const agent = resource === 'enexia-agents';
+    const reviewing = agent || assisting || resource === 'enexia-insights';
     const linking = reviewing || resource === 'enexia-links';
     const probe = resource === 'enexia-capabilities';
     const unavailable = () => probe ? res.status(200).json({ enabled: false }) : fail(404);
@@ -88,8 +91,8 @@ export function createEnexiaExchangeHandler({
         (headers['x-memoire-data-workspace'] !== undefined && headers['x-memoire-data-workspace'] !== 'default')) {
       return fail(403);
     }
-    const limit = enforceRateLimit(req, assisting ? 'enexia-copilot' : reviewing ? 'enexia-insights' : linking ? 'enexia-links' : 'enexia-exchange-read',
-      null, reviewing ? 15 : 60);
+    const limit = enforceRateLimit(req, agent ? 'enexia-agents' : assisting ? 'enexia-copilot' : reviewing ? 'enexia-insights' : linking ? 'enexia-links' : 'enexia-exchange-read',
+      null, agent ? 30 : reviewing ? 15 : 60);
     if (!limit.allowed) return rateLimitExceeded(res, limit);
     const token = typeof headers.authorization === 'string' &&
       /^Bearer ([a-z0-9_.-]{1,16384})$/i.exec(headers.authorization)?.[1];
@@ -99,7 +102,8 @@ export function createEnexiaExchangeHandler({
     if (linking) {
       if (!settings.policy) return unavailable();
       try {
-        if (assisting) copilotRequest(req.body);
+        if (agent) agentRequest(req.body);
+        else if (assisting) copilotRequest(req.body);
         else if (reviewing) insightRequest(req.body);
         else entityCommand('memoire', req.body);
       } catch { return fail(400); }
@@ -120,7 +124,7 @@ export function createEnexiaExchangeHandler({
           && org.apps.includes('memoire') && org.apps.includes('atlas'))) return unavailable();
       if (!await membership(issuer, apiKey, session, fetchImpl)) return fail(403);
       const copilot = createCopilot(env, modelFetch);
-      const feature = assisting ? (input.mode === 'groq' ? 'generation' : 'copilot') : reviewing ? 'insights' : linking ? 'links' : search || selecting ? 'discovery'
+      const feature = agent ? 'agents' : assisting ? (input.mode === 'groq' ? 'generation' : 'copilot') : reviewing ? 'insights' : linking ? 'links' : search || selecting ? 'discovery'
         : center ? 'activity' : workflow ? 'automation' : 'references';
       let rights;
       if (settings.policy) {
@@ -148,21 +152,24 @@ export function createEnexiaExchangeHandler({
         if (!exchange.entityRoute(organizationId, workspaceId)) return unavailable();
         if (reviewing) {
           try {
-            const load = () => reviewLinks(assisting ? reviewFor(input) : input, {
+            const load = onPins => reviewLinks(reviewFor(input), {
+              onPins,
               read: request => settings.policy(session, { action: 'insights', request }),
               resolve: pin => exchange.call('resolve', principal, pin),
               evidence: batch => exchange.call('evidence', principal, batch),
             });
-            if (!assisting) return deliver(await load());
-            const answer = await copilot.run(input, {
-              organizationId, rights, load,
-              reserve: command => settings.policy(session, command),
-              check: async () => {
-                if (!await membership(issuer, apiKey, session, fetchImpl)
-                    || !currentGrant(rights, await settings.policy(session), feature)
-                    || expiresAt <= Math.floor(Date.now() / 1000)) throw Error('Access changed');
-              },
-            });
+            if (!agent && !assisting) return deliver(await load());
+            const check = async () => {
+              if (!await membership(issuer, apiKey, session, fetchImpl)
+                  || !currentGrant(rights, await settings.policy(session), feature)
+                  || expiresAt <= Math.floor(Date.now() / 1000)) throw Error('Access changed');
+            };
+            const issue = command => settings.policy(session, command);
+            const answer = agent ? await runAgent(input, {
+              rights, load, check, issue,
+              enabled: !!workflowStoreKey(env, organizationId, routes) && exchange.agentEnabled(organizationId, workspaceId),
+              inspect: pin => exchange.call('inspect', principal, { workspaceId, ...pin }),
+            }) : await copilot.run(input, { organizationId, rights, load, check, reserve: issue });
             return deliver(answer);
           } catch { return unavailable(); }
         }
@@ -187,7 +194,9 @@ export function createEnexiaExchangeHandler({
             .map(r => ({ id: r.workspaceId, name: r.searchLabel }));
           const linkSpaces = !probe || !permits(rights, 'links') ? [] : routes.filter(r =>
             r.organizationId === organizationId && exchange.entityRoute(organizationId, r.workspaceId)).map(r => r.workspaceId);
-          if (probe) return res.status(200).json({ ...(linkSpaces.length ? { linkSpaces } : {}),
+          const agentSpaces = allowed && permits(rights, 'agents')
+            ? linkSpaces.filter(id => exchange.agentEnabled(organizationId, id)) : [];
+          if (probe) return res.status(200).json({ ...(agentSpaces.length ? { agentSpaces } : {}), ...(linkSpaces.length ? { linkSpaces } : {}),
             ...(linkSpaces.length ? copilot.capability(organizationId, rights) : {}),
             ...(linkSpaces.length && permits(rights, 'insights') ? { insights: true } : {}), enabled: permits(rights, 'references') || !!allowed || scopes.length > 0,
             ...(!permits(rights, 'references') ? { references: false } : {}), ...(allowed ? { workflows: true } : {}),

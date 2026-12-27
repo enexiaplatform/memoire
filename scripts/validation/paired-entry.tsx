@@ -4,5 +4,5 @@ import type { LinkScope } from '../../src/enexia/entities';
 
 // Both checkouts must match the pinned component and its readers before boot.
 export function mount(scope: LinkScope & { title: string }) {
-  createRoot(document.getElementById('root')!).render(<EntityLinks {...scope} insights copilot="groq" />);
+  createRoot(document.getElementById('root')!).render(<EntityLinks {...scope} agents insights copilot="groq" />);
 }
