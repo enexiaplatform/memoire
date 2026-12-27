@@ -83,8 +83,9 @@ export async function pairedBrowser({ origin, pilot, send, north, south, failEvi
           }
           assert.equal(req.method(), 'POST');
           const allowed = local
-            ? ['/api/commercial?resource=enexia-links', '/api/commercial?resource=enexia-insights', '/api/commercial?resource=enexia-copilot', '/api/commercial?resource=enexia-agents']
-            : ['/api/enexia/links', '/api/enexia/insights', '/api/enexia/copilot', '/api/enexia/agents'];
+            ? ['/api/commercial?resource=enexia-admin', '/api/commercial?resource=enexia-analytics',
+              '/api/commercial?resource=enexia-links', '/api/commercial?resource=enexia-insights', '/api/commercial?resource=enexia-copilot', '/api/commercial?resource=enexia-agents']
+            : ['/api/enexia/admin', '/api/enexia/analytics', '/api/enexia/links', '/api/enexia/insights', '/api/enexia/copilot', '/api/enexia/agents'];
           assert.ok(allowed.includes(path));
           const all = await req.allHeaders();
           assert.equal(new URL(req.frame().url()).origin, site);
@@ -122,6 +123,25 @@ export async function pairedBrowser({ origin, pilot, send, north, south, failEvi
       const panel = page.getByRole('region', { name: 'My record links' });
       await task(panel, traffic);
       assert.ok(await panel.evaluate(el => el.scrollWidth <= el.clientWidth));
+      if (user === north && (width === 390 || !local)) {
+        await button(page, 'Enexia apps').click();
+        await page.getByRole('button', { name: /Unified analytics/ }).click();
+        const dialog = page.getByRole('dialog', { name: 'Unified analytics' });
+        const metrics = dialog.getByRole('region', { name: 'Current snapshot' });
+        await metrics.waitFor();
+        assert.match(await metrics.innerText(), /Atlas releases/i);
+        assert.ok(!(await dialog.innerText()).includes(label));
+        assert.ok(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth + 1));
+        await button(dialog, 'Workspace totals').click();
+        await dialog.getByText(/Totals across active/).waitFor();
+        assert.equal(await dialog.getByText(/Ask Copilot/).count(), 0);
+        await button(dialog, '30d').click();
+        await dialog.getByRole('columnheader', { name: 'Last 30d' }).waitFor();
+        assert.deepEqual(traffic.slice(-3), [['report', 200], ['report', 200], ['report', 200]]);
+        await button(dialog, 'Close Enexia Home').click();
+        await dialog.waitFor({ state: 'hidden' });
+        console.log('PASS analytics dashboard, personal and team views, period selection', host, width);
+      }
       assert.equal(page.url(), site + '/');
       assert.deepEqual(await page.evaluate(() => [sessionStorage.length, localStorage.length]), [0, 0]);
       assert.deepEqual(errors, []);

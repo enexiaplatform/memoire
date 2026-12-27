@@ -96,6 +96,8 @@ export async function prepareStore({ teams, organizations, issuer }) {
                ('${localId}','${providerId}','enexia.agent.review.v1','${workspaceId}'),
                ('${localId}','${providerId}','enexia.entities.v1','${workspaceId}'),
                ('${localId}','${providerId}','${searchId}','${workspaceId}');
+      insert into enexia_private.analytics_spaces(org_id,provider_id,workspace_id)
+        values ('${localId}','${providerId}','${workspaceId}');
       insert into enexia_private.discovery_keys(org_id,provider_id,workspace_id,key_hash)
         values ('${localId}','${providerId}','${workspaceId}',decode('${searchDigest}','hex'));
       insert into public.knowledge_notes(user_id,id,payload) values ('${userId}','${noteId}',
@@ -127,6 +129,23 @@ export async function prepareStore({ teams, organizations, issuer }) {
         insert into enexia_private.entitlements(org_id,user_id,role,active,apps,connected)
           values ('${localId}','${userId}','member',true,array['memoire','atlas'],true);`);
       return { id, providerId, userId, token: signFixture(issuer, { userId, sessionId, providerId }) };
+    },
+    memberAnalytics() {
+      const { localId } = records[1];
+      sql("update enexia_private.policies set features=features||array['analytics','teamAnalytics'],revision=revision+1 "
+        + "where org_id='" + localId + "';");
+    },
+    secondContributor() {
+      const { localId, providerId, workspaceId, ordinary } = records[0];
+      sql(`update enexia_private.entitlements set apps=array['memoire','atlas'],active=true,connected=true
+             where org_id='${localId}' and user_id='${ordinary}';
+          insert into enexia_private.entity_owners(org_id,user_id) values ('${localId}','${ordinary}');
+          insert into enexia_private.entity_links(org_id,provider_id,workspace_id,user_id,document_app,document_kind,
+            document_id,document_version,record_app,record_kind,record_ref,relation)
+            values ('${localId}','${providerId}','${workspaceId}','${ordinary}','atlas','document',
+              gen_random_uuid(),1,'memoire','contact',repeat('a',64),'related');`);
+      return () => sql(`update enexia_private.entitlements set connected=false,apps=array['memoire']
+        where org_id='${localId}' and user_id='${ordinary}';`);
     },
     lastCopilotSlot(index) {
       const { localId, userId } = records[index];

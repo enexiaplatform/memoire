@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { analyticsId, reportDigest } from '../../enexia/analytics.mjs';
 import { reviewAgent } from '../../enexia/agents.mjs';
 import { copilotSchema, fingerprint } from '../../enexia/copilot.mjs';
 import { checkRelease } from '../enexia-release.mjs';
@@ -18,7 +19,7 @@ const here = new URL('../../', import.meta.url);
 const atlas = new URL('.local/enexia-atlas/', here);
 const git = (root, ...args) => execFileSync('git', args, { cwd: fileURLToPath(root), encoding: 'utf8' }).trim();
 const sha = git(atlas, 'rev-parse', 'HEAD');
-assert.equal(sha, '3af559d58e8e7656bfdda276072c55e24fec42cd', 'Update the pilot binding with the reviewed Atlas commit');
+assert.equal(sha, '8dbd89c4afddfe60bc268c4b60bf19c14c4e49c2', 'Update the pilot binding with the reviewed Atlas commit');
 assert.equal(git(atlas, 'status', '--porcelain', '--untracked-files=no'), '');
 const release = checkRelease(here);
 assert.deepEqual(checkRelease(atlas), release);
@@ -84,6 +85,14 @@ async function modelFetch(url, options) {
   assert.equal(options.credentials, 'omit');
   assert.doesNotMatch(options.body, /Pilot|Private|Hidden detail|Independent assessment|[a-f0-9]{8}-[a-f0-9]{4}-/);
   const data = JSON.parse(JSON.parse(options.body).messages[1].content);
+  if (JSON.parse(options.body).response_format.json_schema.name === 'enexia_analytics') {
+    assert.deepEqual(data.measures, ['links', 'watches', 'approvals', 'cancellations']);
+    assert.equal(data.links, 6);
+    assert.equal(data.releases, 2);
+    assert.doesNotMatch(JSON.stringify(data), /record_ref|account|knowledge|workspaceId/);
+    const content = JSON.stringify({ metric: 'reviews', suggestion: 'Review upcoming releases first.' });
+    return Response.json({ choices: [{ finish_reason: 'stop', message: { role: 'assistant', content } }] });
+  }
   assert.equal(data.rows.length, 1);
   assert.equal(data.rows[0].kind, 'account');
   generations++;
@@ -262,7 +271,12 @@ async function login(index, send) {
     method: 'POST', headers: { cookie, origin: pilot.origin, 'content-type': 'application/json' },
     body: JSON.stringify(input),
   });
-  return { agent, atlasAgent, ask, atlasAsk, reader, me, center, atlasInbox, search, select, discover, manage, atlasAdmin, links, backlinks,
+  const metrics = input => operation('analytics', input);
+  const atlasMetrics = input => pilot.send(pilot.origin + '/api/enexia/analytics', {
+    method: 'POST', headers: { cookie, origin: pilot.origin, 'content-type': 'application/json' },
+    body: JSON.stringify({ workspaceId, ...input }),
+  });
+  return { metrics, atlasMetrics, agent, atlasAgent, ask, atlasAsk, reader, me, center, atlasInbox, search, select, discover, manage, atlasAdmin, links, backlinks,
     entities, review, insights, atlasInsights, browser: { cookie, token: session.access_token } };
 }
 
@@ -321,6 +335,16 @@ try {
   assert.deepEqual((await north.reader.capabilities()).agentSpaces, [teams[0].pin.workspaceId]);
   assert.equal((await (await north.me()).json()).workspaces[0].agents, true);
   assert.equal((await south.reader.capabilities()).agentSpaces, undefined);
+  const personal = { schema: analyticsId, scope: 'personal', days: 7, revision: 18, action: 'report' };
+  assert.equal((await north.metrics(personal)).status, 403);
+  assert.equal((await north.atlasMetrics(personal)).status, 404);
+  assert.equal((await north.atlasAdmin({ action: 'toggle', revision: 18, key: 'analytics', enabled: true })).status, 200);
+  assert.equal((await north.metrics({ ...personal, revision: 19, scope: 'team' })).status, 403);
+  assert.equal((await north.atlasAdmin({ action: 'toggle', revision: 19, key: 'teamAnalytics', enabled: true })).status, 200);
+  assert.deepEqual((await north.reader.capabilities()).analyticsSpaces, [{ id: teams[0].pin.workspaceId, name: organizations[0].name }]);
+  assert.equal((await (await north.me()).json()).workspaces[0].analytics, true);
+  assert.equal((await south.reader.capabilities()).analyticsSpaces, undefined);
+  store.memberAnalytics();
   const [original] = await north.reader.workflow({ action: 'sync' });
   await north.reader.workflow({ action: 'remove', id: original.id });
   await pairedBrowser({
@@ -686,6 +710,9 @@ async function verifyEntities(north, south) {
       p_app: 'memoire', p_command: input }),
   });
   assert.equal((await asOther({ action: 'access' })).status, 200);
+  const peerRevision = (await (await asOther({ action: 'access' })).json()).revision;
+  assert.equal((await asOther({ action: 'analytics', scope: 'personal', days: 7, revision: peerRevision,
+    workspaceId: teams[1].pin.workspaceId, asOf: new Date().toISOString().slice(0, 10) })).status, 403);
   assert.equal((await asOther({ action: 'entities', request: south.entities(find('account')) })).status, 403);
   const toggle = (revision, enabled) => north.manage({ action: 'toggle', revision, enabled, key: 'links' });
   const revision = (await (await north.manage()).json()).revision;
@@ -743,8 +770,15 @@ async function verifyInsights(north, south, attach) {
   assert.ok(!JSON.stringify(report).includes(other.assetId));
   assert.deepEqual((await read(south.insights)).records, []);
   console.log('PASS paired evidence review, five record kinds, conflicting releases and organization isolation');
+  const analytics = await verifyAnalytics(north, south);
   await verifyCopilot(north, south, initial, report);
   const pending = await verifyAgent(north, south, report);
+  const decisions = await analytics();
+  assert.equal(decisions.memoire.watches, 1);
+  // Includes four temporary watch inserts from the capacity test. Removing a
+  // watch leaves its original event. Retrying a decision creates no event.
+  assert.deepEqual(decisions.memoire.activity.map(row => row.slice(1)), [[8, 6, 2, 2]]);
+  console.log('PASS analytics event counts with concurrent approval, removal, replay and cancellation');
 
   const { revision } = await (await north.manage()).json();
   const toggle = (revision, enabled) => north.manage({ action: 'toggle', key: 'insights', revision, enabled });
@@ -765,6 +799,60 @@ async function verifyInsights(north, south, attach) {
   assert.deepEqual(await read(north.insights), initial);
   assert.deepEqual(await read(north.atlasInsights), initial);
   console.log('PASS insight policy independent of linking and revoked comparison contributes no title or signal');
+}
+
+async function verifyAnalytics(north, south) {
+  const query = { schema: analyticsId, action: 'report', days: 90, scope: 'personal' };
+  const read = async (client, request) => {
+    const response = await client(request);
+    assert.equal(response.status, 200, client.name);
+    assert.match(response.headers.get('cache-control'), /no-store/);
+    const result = await response.json();
+    assert.doesNotMatch(JSON.stringify(result), /Pilot|Private|Independent assessment|Hidden detail|userId|record_ref/);
+    return result;
+  };
+  const paired = async (user = north, scope = 'personal') => {
+    const { revision } = await (await user.atlasAdmin({ action: 'workspace' })).json();
+    const request = { ...query, revision, scope };
+    const data = await read(user.metrics, request);
+    assert.deepEqual(data, await read(user.atlasMetrics, request));
+    return data;
+  };
+  const a = await paired();
+  assert.deepEqual(a.atlas, { asOf: a.asOf, releases: 2, due: 2, evidence: 2, undated: 0 });
+  assert.equal(a.memoire.links, 6);
+  assert.equal(a.memoire.challenged, 1);
+  assert.deepEqual(a.memoire.kinds, { account: 1, contact: 1, knowledge: 1, opportunity: 1, stakeholder: 1 });
+  assert.deepEqual(a.memoire.activity.map(row => row.slice(1)), [[8, 1, 1, 1]]);
+  assert.equal(a.canBrief, true);
+  const b = await paired(south);
+  assert.equal(b.atlas.releases, 1);
+  assert.equal(b.memoire.links, 0);
+  assert.equal(b.canBrief, false);
+  assert.deepEqual(b.memoire.activity, []);
+  assert.equal((await south.metrics({ ...query, scope: 'team', revision: b.revision })).status, 403);
+  assert.equal((await south.atlasMetrics({ ...query, scope: 'team', revision: b.revision })).status, 404);
+  const input = { ...query, revision: a.revision };
+  for (const client of [north.metrics, north.atlasMetrics]) {
+    assert.equal((await client({ ...input, userId: organizations[1].userId })).status, 400);
+    assert.equal((await client({ ...input, workspaceId: teams[1].pin.workspaceId })).status, 404);
+    assert.equal((await client({ ...input, revision: a.revision - 1 })).status, 404);
+  }
+  const disconnect = store.secondContributor();
+  assert.deepEqual(await paired(), a);
+  const group = await paired(north, 'team');
+  assert.equal(group.memoire.links, 7);
+  assert.equal(group.memoire.kinds.contact, 2);
+  assert.equal(group.memoire.activity[0][1], 9);
+  assert.equal(group.canBrief, false);
+  disconnect();
+  assert.equal((await paired(north, 'team')).memoire.links, 6);
+  const explain = { ...input, action: 'brief', digest: await reportDigest(a), consent: true };
+  assert.equal((await north.metrics({ ...explain, consent: false })).status, 400);
+  assert.equal((await north.atlasMetrics({ ...explain, scope: 'team' })).status, 400);
+  assert.equal((await read(north.atlasMetrics, explain)).advice.metric, 'reviews');
+  console.log('PASS analytics parity, personal and workspace aggregates, disconnect, cross-org denial and consented summary');
+  return paired;
 }
 
 async function verifyCopilot(north, south, initial, report) {

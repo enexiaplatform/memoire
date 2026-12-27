@@ -116,7 +116,10 @@ export function atlasReader(token: string, signal: AbortSignal, send = fetch) {
       ? data.linkSpaces as string[] : [];
     const agentSpaces = workflows && Array.isArray(data.agentSpaces)
       ? linkSpaces.filter(id => data.agentSpaces.includes(id)) : [];
-    return { enabled, workflows, ...(agentSpaces.length ? { agentSpaces } : {}), ...(linkSpaces.length ? { linkSpaces } : {}),
+    const analyticsSpaces = enabled && Array.isArray(data.analyticsSpaces)
+      ? (data.analyticsSpaces as { id: string; name: string }[]).filter(s =>
+        s && linkSpaces.includes(s.id) && typeof s.name === 'string' && s.name.trim() && s.name.length <= 100) : [];
+    return { enabled, workflows, ...(analyticsSpaces.length ? { analyticsSpaces } : {}), ...(agentSpaces.length ? { agentSpaces } : {}), ...(linkSpaces.length ? { linkSpaces } : {}),
       ...(linkSpaces.length && data.insights === true && ['local', 'groq'].includes(data.copilot)
         ? { copilot: data.copilot as 'local' | 'groq' } : {}),
       ...(linkSpaces.length && data.insights === true ? { insights: true } : {}), ...(data?.references === false ? { references: false as boolean } : {}), ...(workflows && data.activity === true ? { activity: true } : {}),
