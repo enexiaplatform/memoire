@@ -35,6 +35,7 @@ async function rehearsal() {
     const target = new URL(url);
     if (target.origin === atlasOrigin) {
       trace.atlas.push({ url: target, options });
+      if (trace.revokeDuringRead) trace.active = false;
       if (trace.offline) throw Error('private upstream detail');
       const op = target.pathname.split('/').pop();
       const verified = atlas.verify(op, JSON.parse(options.body), Object.fromEntries(new Headers(options.headers)));
@@ -96,7 +97,7 @@ test('Memoire resolves an Atlas pin using fresh caller RLS without forwarding br
   const after = '9007199254740993';
   assert.deepEqual((await call('events', { ...pin, after })).data, { events: [], next: after });
   assert.equal(trace.users, 3);
-  assert.equal(trace.memberships.length, 3);
+  assert.equal(trace.memberships.length, 5);
   for (const { url, options } of trace.memberships) {
     assert.equal(url.searchParams.get('org_id'), 'eq.' + org.localId);
     assert.equal(url.searchParams.get('user_id'), 'eq.' + session.userId);
@@ -114,7 +115,19 @@ test('Memoire resolves an Atlas pin using fresh caller RLS without forwarding br
   assert.equal((await call('resolve', pin)).status, 403);
   assert.equal((await call('events', { ...pin, after })).status, 403);
   assert.equal(trace.atlas.length, 2);
-  assert.equal(trace.memberships.length, 5);
+  assert.equal(trace.memberships.length, 7);
+});
+
+test('a release already returned by Atlas is discarded when Memoire membership changes in flight', async () => {
+  const { call, trace, pin } = await rehearsal();
+  trace.revokeDuringRead = true;
+  const denied = await call('resolve', pin);
+  assert.equal(denied.status, 403);
+  assert.ok(!JSON.stringify(denied.data).includes(example.title));
+  assert.equal(trace.atlas.length, 1);
+  trace.revokeDuringRead = false;
+  trace.active = true;
+  assert.deepEqual((await call('resolve', pin)).data, example);
 });
 
 test('exchange is unavailable outside configured staging or after Atlas app access is removed', async () => {

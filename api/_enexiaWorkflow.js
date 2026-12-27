@@ -1,3 +1,4 @@
+import { readJson } from '../enexia/transport.mjs';
 import { exact, requireValid, uuid, validateInput } from '../enexia/contracts.mjs';
 import { activityId, activityItem, reviewState, workflowId, workflows } from '../enexia/workflows.mjs';
 
@@ -94,7 +95,7 @@ export async function runWorkflow(input, context) {
     body: JSON.stringify(args),
   });
   if (!response.ok) return { status: [401, 403, 409].includes(response.status) ? response.status : 502 };
-  const rows = checkedRows(await response.json());
+  const rows = checkedRows(await readJson(response));
   if (input.action === 'watch') {
     const { pin } = input;
     requireValid(rows.length === 1 && rows[0].pin.workspaceId === pin.workspaceId

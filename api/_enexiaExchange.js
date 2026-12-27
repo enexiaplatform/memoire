@@ -1,6 +1,7 @@
+import { readJson } from '../enexia/transport.mjs';
 import { insightRequest, reviewLinks } from '../enexia/insights.mjs';
 import { entityCommand } from '../enexia/entities.mjs';
-import { permits } from '../enexia/administration.mjs';
+import { currentGrant, permits } from '../enexia/administration.mjs';
 import { exact, searchId, activityId, uuid, validateInput } from '../enexia/contracts.mjs';
 import { createExchange } from '../enexia/exchange.mjs';
 import { workflowInput, runWorkflow, workflowStoreKey } from './_enexiaWorkflow.js';
@@ -39,7 +40,7 @@ async function selectTitle(input, session, storeKey, issuer, apiKey, send) {
       p_workspace: input.workspaceId, p_action: input.action, p_note: input.noteId, p_title: input.title }),
   });
   if (!response.ok) return null;
-  const included = await response.json();
+  const included = await readJson(response, 128);
   return typeof included === 'boolean' ? { included } : null;
 }
 
@@ -111,12 +112,23 @@ export function createEnexiaExchangeHandler({
       if (!organizations.some(org => org.id === organizationId && org.providerId === providerId
           && org.apps.includes('memoire') && org.apps.includes('atlas'))) return unavailable();
       if (!await membership(issuer, apiKey, session, fetchImpl)) return fail(403);
+      const feature = reviewing ? 'insights' : linking ? 'links' : search || selecting ? 'discovery'
+        : center ? 'activity' : workflow ? 'automation' : 'references';
       let rights;
       if (settings.policy) {
         try { rights = await settings.policy(session); } catch { return fail(403); }
-        const feature = reviewing ? 'insights' : linking ? 'links' : search || selecting ? 'discovery' : center ? 'activity' : workflow ? 'automation' : 'references';
         if (!probe && !permits(rights, feature)) return fail(403);
       }
+      // A delayed provider result cannot outlive its membership, session
+      // or policy revision. Only check again, never retry the operation.
+      const deliver = async data => {
+        try {
+          if (!await membership(issuer, apiKey, session, fetchImpl)) return fail(403);
+          if (settings.policy && !currentGrant(rights, await settings.policy(session), feature)) return fail(403);
+          if (expiresAt <= Math.floor(Date.now() / 1000)) return fail(401);
+          return res.status(200).json(data);
+        } catch { return fail(403); }
+      };
       const routes = JSON.parse(env.ENEXIA_EXCHANGE_ROUTES);
       const exchange = exchangeFactory({
         app: 'memoire', origin, issuer, organizations, fetchImpl, workflowsEnabled, ssoSecret: env.ENEXIA_SSO_SECRET,
@@ -131,9 +143,9 @@ export function createEnexiaExchangeHandler({
             const report = await reviewLinks(input, {
               read: request => settings.policy(session, { action: 'insights', request }),
               resolve: pin => exchange.call('resolve', principal, pin),
+              evidence: batch => exchange.call('evidence', principal, batch),
             });
-            if (!await membership(issuer, apiKey, session, fetchImpl)) return fail(403);
-            return res.status(200).json(report);
+            return deliver(report);
           } catch { return unavailable(); }
         }
         // No Memoire record identifier, search term or label ever enters Atlas.
@@ -143,8 +155,7 @@ export function createEnexiaExchangeHandler({
           await exchange.call('resolve', principal, pin);
           const data = await settings.policy(session, { action: 'entities', request: input });
           await exchange.call('resolve', principal, pin);
-          if (!await membership(issuer, apiKey, session, fetchImpl)) return fail(403);
-          return res.status(200).json(data);
+          return deliver(data);
         } catch (error) { return error.status === 409 ? fail(409) : unavailable(); }
       }
       if (probe || workflow || search || selecting) {
@@ -165,20 +176,19 @@ export function createEnexiaExchangeHandler({
           if (!scopes.some(scope => scope.id === input.workspaceId)) return unavailable();
           if (selecting) {
             const result = await selectTitle(input, session, storeKey, issuer, apiKey, fetchImpl);
-            return result ? res.status(200).json(result) : unavailable();
+            return result ? deliver(result) : unavailable();
           }
           const found = await exchange.call('search', principal, input);
-          if (!await membership(issuer, apiKey, session, fetchImpl)) return fail(403);
-          return res.status(200).json(found);
+          return deliver(found);
         }
         if (!allowed || (center && !activity)) return unavailable();
         const result = await runWorkflow(input, { exchange, principal, session, issuer, apiKey, fetchImpl, storeKey });
         if (result.status !== 200) return fail(result.status);
-        return res.status(200).json(result.data);
+        return deliver(result.data);
       }
       // Only the authenticated and contract-checked projection may leave this adapter.
       const data = await exchange.call(operation, principal, input);
-      return res.status(200).json(data);
+      return deliver(data);
     } catch {
       return fail(502);
     }
