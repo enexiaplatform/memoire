@@ -79,13 +79,19 @@ export async function prepareStore({ teams, organizations, issuer }) {
       insert into public.organization_memberships(org_id,user_id,role) values ('${localId}','${peer}','member'),
         ('${localId}','${ordinary}','member');
       insert into enexia_private.policies(org_id,canonical_id,label,features)
-        values ('${localId}','${id}','Pilot ${index}',array['references','automation','activity','discovery']);
+        values ('${localId}','${id}','Pilot ${index}',array['references','automation','activity','discovery','links']);
       insert into enexia_private.policy_clients(org_id,app,digest)
         values ('${localId}','atlas',decode('${atlasHash}','hex')), ('${localId}','memoire',decode('${adminHash}','hex'));
       insert into enexia_private.entitlements(org_id,user_id,role,active,apps,connected)
         values ('${localId}','${userId}','${index ? 'member' : 'owner'}',true,array['memoire','atlas'],true);
+      insert into enexia_private.entity_owners(org_id,user_id) values ('${localId}','${userId}');
+      insert into public.accounts(user_id,name) values ('${userId}','Pilot account ${index}');
+      insert into public.contacts(user_id,name,email) values ('${userId}','Pilot contact ${index}','private@example.test');
+      insert into public.stakeholders(user_id,name,notes) values ('${userId}','Pilot stakeholder ${index}','Hidden detail');
+      insert into public.opportunities(user_id,title) values ('${userId}','Pilot opportunity ${index}');
       insert into enexia_private.routes(org_id,provider_id,workflow_id,workspace_id)
         values ('${localId}','${providerId}','${workflowId}','${workspaceId}'),
+               ('${localId}','${providerId}','enexia.entities.v1','${workspaceId}'),
                ('${localId}','${providerId}','${searchId}','${workspaceId}');
       insert into enexia_private.discovery_keys(org_id,provider_id,workspace_id,key_hash)
         values ('${localId}','${providerId}','${workspaceId}',decode('${searchDigest}','hex'));
@@ -110,6 +116,14 @@ export async function prepareStore({ teams, organizations, issuer }) {
     tokenFor(index, atlas = false) {
       assert.ok(!closed && Number.isInteger(index) && tokens[index]);
       return (atlas ? atlasTokens : tokens)[index];
+    },
+    secondMembership() {
+      const { localId, providerId, id } = records[1];
+      const { userId, sessionId } = records[0];
+      sql(`insert into public.organization_memberships(org_id,user_id,role) values ('${localId}','${userId}','member');
+        insert into enexia_private.entitlements(org_id,user_id,role,active,apps,connected)
+          values ('${localId}','${userId}','member',true,array['memoire','atlas'],true);`);
+      return { id, providerId, userId, token: signFixture(issuer, { userId, sessionId, providerId }) };
     },
     expireLaunch(index) {
       const { localId } = records[index];

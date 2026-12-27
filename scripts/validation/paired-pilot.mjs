@@ -15,7 +15,7 @@ const here = new URL('../../', import.meta.url);
 const atlas = new URL('.local/enexia-atlas/', here);
 const git = (root, ...args) => execFileSync('git', args, { cwd: fileURLToPath(root), encoding: 'utf8' }).trim();
 const sha = git(atlas, 'rev-parse', 'HEAD');
-assert.equal(sha, 'ceb8fed52f679f7cd135c4d2604fff42859866b5', 'Update the pilot binding with the reviewed Atlas commit');
+assert.equal(sha, '20f161f48abc1c1387c39775c4c488f6c597d131', 'Update the pilot binding with the reviewed Atlas commit');
 assert.equal(git(atlas, 'status', '--porcelain', '--untracked-files=no'), '');
 const release = checkRelease(here);
 assert.deepEqual(checkRelease(atlas), release);
@@ -165,7 +165,7 @@ async function login(index, send) {
   assert.deepEqual(providers[index].redirects, [origin + '/enexia/callback', pilot.origin + '/api/enexia/callback']);
   const reader = atlasReader(session.access_token, new AbortController().signal, send);
   const workspaceId = teams[index].pin.workspaceId;
-  assert.deepEqual(await reader.capabilities(), { enabled: true, workflows: true, activity: true,
+  assert.deepEqual(await reader.capabilities(), { linkSpaces: [workspaceId], enabled: true, workflows: true, activity: true,
     discovery: [{ id: workspaceId, name: org.name }] });
   const operation = (resource, body) => send('/api/commercial?resource=enexia-' + resource, {
     method: 'POST', headers: { authorization: 'Bearer ' + session.access_token, 'content-type': 'application/json' },
@@ -196,7 +196,15 @@ async function login(index, send) {
     method: 'POST', headers: { cookie, origin: pilot.origin, 'content-type': 'application/json' },
     body: JSON.stringify(body),
   });
-  return { reader, me, center, atlasInbox, search, select, discover, manage, atlasAdmin };
+  const { assetId, version } = teams[index].pin;
+  const entities = (input = {}) => ({ schema: 'enexia.entities.v1', workspaceId,
+    document: { app: 'atlas', kind: 'document', id: assetId, version }, action: 'list', ...input });
+  const links = input => operation('links', entities(input));
+  const backlinks = input => pilot.send(pilot.origin + '/api/enexia/links', {
+    method: 'POST', headers: { cookie, origin: pilot.origin, 'content-type': 'application/json' },
+    body: JSON.stringify(entities(input)),
+  });
+  return { reader, me, center, atlasInbox, search, select, discover, manage, atlasAdmin, links, backlinks, entities };
 }
 
 try {
@@ -241,6 +249,7 @@ try {
   console.log('PASS shell isolation, two independent PKCE grants per org, two scoped viewers and durable watches');
   const [north, south] = users;
   await verifyAdministration(north, south, send);
+  const previousNote = await verifyEntities(north, south);
   const sync = user => user.reader.workflow({ action: 'sync' });
   const [a] = await sync(north);
   const [b] = await sync(south);
@@ -289,6 +298,11 @@ try {
   assert.deepEqual(await hits(north.discover), atlasOnly);
   assert.equal((await north.select('include')).status, 200);
   store.edit(0);
+  const stale = (await (await north.backlinks()).json()).items.find(row => row.kind === 'knowledge');
+  assert.equal(stale.label, null);
+  assert.equal((await north.links(previousNote)).status, 404);
+  assert.equal((await north.backlinks({ action: 'remove', linkId: stale.id })).status, 200);
+  console.log('PASS edited entity loses its label and stale selection cannot reattach');
   assert.deepEqual(await hits(north.search), atlasOnly);
   assert.deepEqual(await hits(north.discover, 'revised'), []);
   console.log('PASS two-way discovery, explicit consent, live revocation, foreign-key denial and edit invalidation');
@@ -303,6 +317,9 @@ try {
   assert.deepEqual((await feed(north.center)).items, [seen]);
   assert.deepEqual((await feed(south.center)).items[0].reads, []);
   await teams[0].withdraw();
+  assert.equal((await north.links()).status, 404);
+  assert.equal((await north.backlinks()).status, 404);
+  console.log('PASS withdrawal hides both link directions');
   assert.deepEqual(await hits(north.search), []);
   assert.deepEqual(await hits(north.discover), []);
   const [changed] = (await feed(north.center)).items;
@@ -321,6 +338,8 @@ try {
   assert.equal((await north.me()).status, 401);
   assert.deepEqual(await sync(north), [{ id: a.id, state: 'unavailable' }]);
   await teams[1].revokeConsumer();
+  assert.equal((await south.backlinks()).status, 404);
+  assert.equal((await south.links()).status, 404);
   assert.deepEqual(await feed(south.center), { items: [], partial: true });
   assert.equal((await south.me()).status, 200);
   assert.deepEqual(await sync(south), [{ id: b.id, state: 'unavailable' }]);
@@ -488,4 +507,81 @@ async function verifyAdministration(north, south, send) {
   assert.equal(final.members.find(m => m.id === peer).active, false);
   assert.ok(!JSON.stringify(final).includes(store.adminKeys[org.id]));
   console.log('PASS shared administration, competing edits, role boundaries, app revocation and tenant audit');
+}
+
+// No hosted data. The issuer has independent local org IDs and no native
+// workspace role is inferred from a Memoire or organization role.
+async function verifyEntities(north, south) {
+  async function read(promise, name) {
+    const response = await promise;
+    assert.equal(response.status, 200, name);
+    const body = await response.json();
+    assert.equal(body.schema, 'enexia.entities.v1');
+    assert.doesNotMatch(JSON.stringify(body), /Hidden detail|private@example|Private source/);
+    return body.items;
+  }
+  assert.deepEqual(await read(north.links(), 'initial record list'), []);
+  assert.deepEqual(await read(north.backlinks(), 'initial backlinks'), []);
+  assert.equal((await north.links({ userId: organizations[1].userId })).status, 400);
+  assert.equal((await north.links({ workspaceId: teams[1].pin.workspaceId })).status, 404);
+  assert.equal((await north.backlinks({ workspaceId: teams[1].pin.workspaceId })).status, 404);
+  const find = kind => ({ action: 'find', query: 'pilot', kind });
+  assert.equal((await north.backlinks(find('account'))).status, 400);
+  const approval = ({ app, kind, ref }) => ({ action: 'attach', relation: 'supports', record: { app, kind, ref } });
+  const assets = new Map();
+  for (const kind of ['account', 'contact', 'stakeholder', 'opportunity', 'knowledge']) {
+    const candidates = await read(north.links(find(kind)), 'lookup ' + kind);
+    assert.equal(candidates.length, 1);
+    const [candidate] = candidates;
+    assert.deepEqual(Object.keys(candidate).sort(), ['app', 'kind', 'label', 'ref']);
+    assert.equal(candidate.kind, kind);
+    assert.equal(candidate.label, kind === 'knowledge' ? 'Pilot · Đà Nẵng' : 'Pilot ' + kind + ' 0');
+    assets.set(kind, approval(candidate));
+  }
+  assert.deepEqual(await read(north.links({ ...find('knowledge'), query: 'Hidden detail' })), []);
+  const attach = assets.get('account');
+  assert.equal((await south.links(attach)).status, 404);
+  assert.equal((await north.backlinks(attach)).status, 400);
+  const concurrent = await Promise.all([north.links(attach), north.links(attach)]);
+  const first = await read(concurrent[0], 'first attach');
+  assert.equal(first.length, 1);
+  assert.deepEqual(await read(concurrent[1], 'duplicate attach'), first);
+  assert.deepEqual(Object.keys(first[0]).sort(), ['app', 'id', 'kind', 'label', 'relation']);
+  assert.deepEqual(await read(north.backlinks()), first);
+  assert.deepEqual(await read(south.backlinks()), []);
+  const remove = { action: 'remove', linkId: first[0].id };
+  assert.deepEqual(await read(south.backlinks(remove)), []);
+  assert.deepEqual(await read(north.links()), first);
+  assert.deepEqual(await read(north.backlinks(remove)), []);
+  assert.deepEqual(await read(north.links(remove)), []);
+  assert.equal((await read(north.links(find('account')))).length, 1);
+  for (const item of assets.values()) await read(north.links(item), 'link ' + item.record.kind);
+  const visible = await read(north.backlinks());
+  assert.equal(visible.length, 5);
+  assert.deepEqual(await read(north.links()), visible);
+  assert.ok(!JSON.stringify(visible).includes(store.noteIds[0]));
+  const wrong = { document: { ...north.entities().document, version: teams[0].pin.version + 1 } };
+  assert.equal((await north.links(wrong)).status, 404);
+  assert.equal((await north.backlinks(wrong)).status, 404);
+  console.log('PASS five entity kinds, both hosts, concurrent attach, private removal and pinned versions');
+
+  const org = store.secondMembership();
+  const asOther = input => store.send(issuer + '/rest/v1/rpc/enexia_control', {
+    method: 'POST', headers: { authorization: 'Bearer ' + org.token, 'content-type': 'application/json',
+      'x-enexia-control': store.adminKeys[org.id] },
+    body: JSON.stringify({ p_organization: org.id, p_provider: org.providerId, p_user: org.userId,
+      p_app: 'memoire', p_command: input }),
+  });
+  assert.equal((await asOther({ action: 'access' })).status, 200);
+  assert.equal((await asOther({ action: 'entities', request: south.entities(find('account')) })).status, 403);
+  const toggle = (revision, enabled) => north.manage({ action: 'toggle', revision, enabled, key: 'links' });
+  const revision = (await (await north.manage()).json()).revision;
+  assert.equal((await toggle(revision, false)).status, 200);
+  assert.equal((await north.links()).status, 403);
+  assert.equal((await north.backlinks()).status, 404);
+  assert.equal((await south.links()).status, 200);
+  assert.equal((await toggle(revision + 1, true)).status, 200);
+  assert.deepEqual(await read(north.backlinks()), visible);
+  console.log('PASS same person in two organizations cannot carry a private dataset or cross a disabled link policy');
+  return assets.get('knowledge');
 }
