@@ -325,7 +325,17 @@ try {
   assert.deepEqual(notice.reads, []);
   assert.equal((await north.center(read)).status, 200);
   assert.equal((await north.center(read)).status, 200);
-  const [seen] = (await feed(north.atlasInbox)).items;
+  // Atlas also lists the withdrawn comparison. Memoire watches the anchor only.
+  const inbox = (await feed(north.atlasInbox)).items;
+  const matches = row => row.workspaceId === read.workspaceId
+    && row.assetId === read.assetId && row.version === read.version;
+  assert.equal(inbox.length, 2);
+  assert.equal(inbox.filter(matches).length, 1);
+  const seen = inbox.find(matches);
+  const comparison = inbox.find(row => !matches(row));
+  assert.equal(comparison.state, 'changed');
+  assert.equal(comparison.title, null);
+  assert.deepEqual(comparison.reads, []);
   assert.equal(seen.reads.length, 1);
   assert.equal(seen.reads[0].source, 'memoire');
   assert.deepEqual((await feed(north.center)).items, [seen]);
