@@ -85,6 +85,8 @@ export async function prepareStore({ teams, organizations, issuer }) {
       insert into enexia_private.entitlements(org_id,user_id,role,active,apps,connected)
         values ('${localId}','${userId}','${index ? 'member' : 'owner'}',true,array['memoire','atlas'],true);
       insert into enexia_private.entity_owners(org_id,user_id) values ('${localId}','${userId}');
+      -- Attribute synthetic CRM writes to this owner for the history triggers.
+      select set_config('request.jwt.claim.sub','${userId}',true);
       insert into public.accounts(user_id,name) values ('${userId}','Pilot account ${index}');
       insert into public.contacts(user_id,name,email) values ('${userId}','Pilot contact ${index}','private@example.test');
       insert into public.stakeholders(user_id,name,notes) values ('${userId}','Pilot stakeholder ${index}','Hidden detail');
@@ -158,6 +160,8 @@ export async function prepareStore({ teams, organizations, issuer }) {
     async cleanUp() {
       if (closed) return;
       sql(records.map(({ localId, sessionId, userId, atlasSession, peer, ordinary, peerSession }) => `
+        select set_config('request.jwt.claim.sub','${userId}',true);
+        delete from public.opportunities where user_id='${userId}';
         delete from public.knowledge_notes where user_id='${userId}';
         delete from enexia_private.organizations where org_id='${localId}';
         delete from public.organization_memberships where org_id='${localId}' and user_id='${userId}';
