@@ -15,7 +15,7 @@ const here = new URL('../../', import.meta.url);
 const atlas = new URL('.local/enexia-atlas/', here);
 const git = (root, ...args) => execFileSync('git', args, { cwd: fileURLToPath(root), encoding: 'utf8' }).trim();
 const sha = git(atlas, 'rev-parse', 'HEAD');
-assert.equal(sha, '20f161f48abc1c1387c39775c4c488f6c597d131', 'Update the pilot binding with the reviewed Atlas commit');
+assert.equal(sha, '63f9f06c36dd84ed89ac4dae89ab6e91a9f9adb2', 'Update the pilot binding with the reviewed Atlas commit');
 assert.equal(git(atlas, 'status', '--porcelain', '--untracked-files=no'), '');
 const release = checkRelease(here);
 assert.deepEqual(checkRelease(atlas), release);
