@@ -53,7 +53,7 @@ export function PlanSuggestionsPanel({
       </summary>
 
       <div className="border-t border-line p-4">
-      <p className="mb-2 text-xs text-gray-500">Nothing is on your plan until you put it there.</p>
+      <p className="mb-2 text-xs text-gray-500">Nothing here is on your plan until you put it there.</p>
       <div className="flex justify-end">
         <button
           type="button"
