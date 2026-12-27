@@ -112,7 +112,9 @@ export function atlasReader(token: string, signal: AbortSignal, send = fetch) {
     const data = await request('capabilities');
     const enabled = data?.enabled === true;
     const workflows = enabled && data.workflows === true;
-    return { enabled, workflows, ...(data?.references === false ? { references: false as boolean } : {}), ...(workflows && data.activity === true ? { activity: true } : {}),
+    const linkSpaces = enabled && Array.isArray(data.linkSpaces) && data.linkSpaces.every(validId)
+      ? data.linkSpaces as string[] : [];
+    return { enabled, workflows, ...(linkSpaces.length ? { linkSpaces } : {}), ...(data?.references === false ? { references: false as boolean } : {}), ...(workflows && data.activity === true ? { activity: true } : {}),
       ...(enabled && Array.isArray(data.discovery) ? { discovery: data.discovery as unknown } : {}) };
   }
 

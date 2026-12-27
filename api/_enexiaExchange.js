@@ -1,3 +1,4 @@
+import { entityCommand } from '../enexia/entities.mjs';
 import { permits } from '../enexia/administration.mjs';
 import { exact, searchId, activityId, uuid, validateInput } from '../enexia/contracts.mjs';
 import { createExchange } from '../enexia/exchange.mjs';
@@ -52,6 +53,7 @@ export function createEnexiaExchangeHandler({
     res.setHeader('X-Content-Type-Options', 'nosniff');
     const fail = status => res.status(status).json({ error: 'Atlas reference unavailable.' });
     const resource = req.query?.resource;
+    const linking = resource === 'enexia-links';
     const probe = resource === 'enexia-capabilities';
     const unavailable = () => probe ? res.status(200).json({ enabled: false }) : fail(404);
     const search = resource === 'enexia-search';
@@ -59,7 +61,7 @@ export function createEnexiaExchangeHandler({
     const center = resource === 'enexia-center';
     const workflow = center || resource === 'enexia-workflow';
     const workflowsEnabled = env.ENEXIA_WORKFLOWS_ENABLED === 'true';
-    if (!probe && !workflow && !search && !selecting && resource !== 'enexia-resolve' && resource !== 'enexia-events') return fail(404);
+    if (!probe && !linking && !workflow && !search && !selecting && resource !== 'enexia-resolve' && resource !== 'enexia-events') return fail(404);
     if (req.method !== (probe ? 'GET' : 'POST')) return fail(405);
     if (env.ENEXIA_EXCHANGE_ENABLED !== 'true' || ((workflow || search || selecting) && !workflowsEnabled)) return unavailable();
     if (Object.keys(req.query).length !== 1) return fail(400);
@@ -80,14 +82,18 @@ export function createEnexiaExchangeHandler({
         (headers['x-memoire-data-workspace'] !== undefined && headers['x-memoire-data-workspace'] !== 'default')) {
       return fail(403);
     }
-    const limit = enforceRateLimit(req, 'enexia-exchange-read', null, 60);
+    const limit = enforceRateLimit(req, linking ? 'enexia-links' : 'enexia-exchange-read', null, 60);
     if (!limit.allowed) return rateLimitExceeded(res, limit);
     const token = typeof headers.authorization === 'string' &&
       /^Bearer ([a-z0-9_.-]{1,16384})$/i.exec(headers.authorization)?.[1];
     if (!token) return fail(401);
     const operation = search ? 'search' : resource === 'enexia-events' ? 'events' : 'resolve';
     if (!probe && !/^application\/json(?:\s*;|$)/i.test(headers['content-type'] || '')) return fail(415);
-    const input = probe ? null : selecting ? selection(req.body) : workflow ? workflowInput(req.body, center) : inputFor(operation, req.body);
+    if (linking) {
+      if (!settings.policy) return unavailable();
+      try { entityCommand('memoire', req.body); } catch { return fail(400); }
+    }
+    const input = probe ? null : linking ? req.body : selecting ? selection(req.body) : workflow ? workflowInput(req.body, center) : inputFor(operation, req.body);
     if (!probe && !input) return fail(400);
 
     let session;
@@ -105,7 +111,7 @@ export function createEnexiaExchangeHandler({
       let rights;
       if (settings.policy) {
         try { rights = await settings.policy(session); } catch { return fail(403); }
-        const feature = search || selecting ? 'discovery' : center ? 'activity' : workflow ? 'automation' : 'references';
+        const feature = linking ? 'links' : search || selecting ? 'discovery' : center ? 'activity' : workflow ? 'automation' : 'references';
         if (!probe && !permits(rights, feature)) return fail(403);
       }
       const routes = JSON.parse(env.ENEXIA_EXCHANGE_ROUTES);
@@ -114,6 +120,20 @@ export function createEnexiaExchangeHandler({
         routes,
       });
       if (!exchange.supports(principal)) return unavailable();
+      if (linking) {
+        const { workspaceId, document } = input;
+        if (!exchange.entityRoute(organizationId, workspaceId)) return unavailable();
+        // No Memoire record identifier, search term or label ever enters Atlas.
+        // Verify the release again before disclosing the result to this browser.
+        const pin = { workspaceId, assetId: document.id, version: document.version };
+        try {
+          await exchange.call('resolve', principal, pin);
+          const data = await settings.policy(session, { action: 'entities', request: input });
+          await exchange.call('resolve', principal, pin);
+          if (!await membership(issuer, apiKey, session, fetchImpl)) return fail(403);
+          return res.status(200).json(data);
+        } catch (error) { return error.status === 409 ? fail(409) : unavailable(); }
+      }
       if (probe || workflow || search || selecting) {
         const storeKey = workflowsEnabled && workflowStoreKey(env, organizationId, routes);
         const allowed = storeKey && permits(rights, 'automation') && exchange.canWatch(principal);
@@ -123,7 +143,9 @@ export function createEnexiaExchangeHandler({
             typeof r.searchLabel === 'string' && r.searchLabel.trim() && r.searchLabel.length <= 100 &&
             exchange.canWatch(principal, r.workspaceId, searchId))
             .map(r => ({ id: r.workspaceId, name: r.searchLabel }));
-          if (probe) return res.status(200).json({ enabled: permits(rights, 'references') || !!allowed || scopes.length > 0,
+          const linkSpaces = !probe || !permits(rights, 'links') ? [] : routes.filter(r =>
+            r.organizationId === organizationId && exchange.entityRoute(organizationId, r.workspaceId)).map(r => r.workspaceId);
+          if (probe) return res.status(200).json({ ...(linkSpaces.length ? { linkSpaces } : {}), enabled: permits(rights, 'references') || !!allowed || scopes.length > 0,
             ...(!permits(rights, 'references') ? { references: false } : {}), ...(allowed ? { workflows: true } : {}),
             ...(activity ? { activity: true } : {}), ...(scopes.length ? { discovery: scopes } : {}) });
           if (!scopes.some(scope => scope.id === input.workspaceId)) return unavailable();

@@ -19,6 +19,32 @@ export async function checkAtlasReference(page, base, named) {
   const control = { role: 'owner', organization: 'Pilot team', revision: 1, features: ['activity'] };
   let revoke = false;
   const changes = [];
+  const entityChanges = [];
+  const candidate = { app: 'memoire', kind: 'account', ref: 'a'.repeat(64), label: 'Pilot account' };
+  const edge = { app: 'memoire', kind: 'account', relation: 'supports', id, label: candidate.label };
+  await page.route(/\/api\/commercial\?resource=enexia-links$/, async route => {
+    const req = route.request();
+    assert.equal(req.method(), 'POST');
+    assert.equal(req.headers().authorization, 'Bearer fixture-token');
+    assert.equal(req.headers()['x-memoire-data-workspace'], 'default');
+    const { schema, document, workspaceId: scope, ...command } = req.postDataJSON();
+    assert.equal(schema, 'enexia.entities.v1');
+    assert.equal(scope, workspaceId);
+    assert.deepEqual(document, { app: 'atlas', kind: 'document', id: assetId, version: reference.version });
+    if (command.action === 'find') {
+      assert.deepEqual(command, { action: 'find', kind: 'account', query: 'Pilot' });
+      return route.fulfill({ json: { schema, items: [candidate] } });
+    }
+    if (command.action === 'attach') {
+      assert.deepEqual(command, { action: 'attach', relation: 'supports',
+        record: { app: 'memoire', kind: 'account', ref: candidate.ref } });
+      entityChanges.push(command.action);
+    } else if (command.action === 'remove') {
+      assert.deepEqual(command, { action: 'remove', linkId: id });
+      entityChanges.push(command.action);
+    } else assert.deepEqual(command, { action: 'list' });
+    return route.fulfill({ json: { schema, items: entityChanges.at(-1) === 'attach' ? [edge] : [] } });
+  });
   let linked = true;
   const other = 'eeeeeeee-aaaa-4444-8111-000000000005';
   const organizations = [{ id, name: 'Pilot team' }, { id: other, name: 'South' }];
@@ -63,7 +89,7 @@ export async function checkAtlasReference(page, base, named) {
     assert.equal(request.headers()['x-memoire-data-workspace'], 'default');
     if (action === 'enexia-capabilities') {
       return route.fulfill({ json: workflows ? { enabled: true, workflows: true, activity: true,
-        discovery: [{ id: workspaceId, name: 'Pilot team' }] } : { enabled: true } });
+        discovery: [{ id: workspaceId, name: 'Pilot team' }] } : { enabled: true, linkSpaces: [workspaceId] } });
     }
     assert.equal(request.method(), 'POST');
     if (action === 'enexia-search') {
@@ -169,6 +195,23 @@ export async function checkAtlasReference(page, base, named) {
   await panel.getByRole('button', { name: 'Check reference' }).click();
   await result.waitFor();
   assert.equal(await panel.evaluate(node => node.scrollWidth <= node.clientWidth), true);
+  await panel.getByRole('button', { name: 'Linked Memoire records' }).click();
+  const links = panel.getByRole('region', { name: 'My record links' });
+  await links.getByLabel('Record name').fill('Pilot');
+  await links.getByLabel('Document relationship').selectOption('supports');
+  await links.getByRole('button', { name: 'Find records' }).click();
+  await links.getByRole('button', { name: 'Review link' }).click();
+  assert.deepEqual(entityChanges, []);
+  await links.getByRole('button', { name: 'Confirm link' }).click();
+  await links.getByText('Record linked.').waitFor();
+  assert.deepEqual(entityChanges, ['attach']);
+  assert.ok(await links.evaluate(el => el.scrollWidth <= el.clientWidth));
+  await links.getByRole('button', { name: 'Remove link' }).click();
+  await links.getByRole('button', { name: 'Confirm removal' }).click();
+  await links.getByText('Link removed.').waitFor();
+  assert.deepEqual(entityChanges, ['attach', 'remove']);
+  assert.equal(await links.getByText(candidate.label).count(), 0);
+  console.log('Entity linking on mobile, explicit approval, attachment and individual removal verified.');
   state = 'changed';
   await page.evaluate(() => window.dispatchEvent(new Event('focus')));
   await panel.getByText(/This version has changed/).waitFor();
@@ -271,7 +314,7 @@ export async function checkAtlasReference(page, base, named) {
   await local.waitFor({ state: 'hidden' });
   console.log('Unified search opt-in, mobile layout, source filtering and redaction verified.');
   const history = await page.evaluate(() => JSON.stringify([localStorage, sessionStorage, location.href, window.history.state]));
-  assert.ok(!history.includes(title) && !history.includes(assetId));
+  assert.ok(!history.includes(title) && !history.includes(assetId) && !history.includes(candidate.ref));
   console.log('Atlas version, focus invalidation, access denial and in-memory preview verified.');
   revoke = true;
   await page.evaluate(() => window.dispatchEvent(new Event('focus')));
