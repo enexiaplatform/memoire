@@ -1,3 +1,4 @@
+import { readJson } from '../enexia/transport.mjs';
 import { command, policyClient } from '../enexia/administration.mjs';
 import { createIdentity } from '../enexia/identity.mjs';
 import { stagingBackend, stagingKey, stagingOrigin } from '../scripts/staging/isolation.mjs';
@@ -27,7 +28,7 @@ export async function membership(issuer, apiKey, session, fetchImpl) {
     redirect: 'error', cache: 'no-store', signal: AbortSignal.timeout(6000),
   });
   if (!response.ok) return false;
-  const rows = await response.json();
+  const rows = await readJson(response);
   return Array.isArray(rows) && rows.length === 1 && rows[0]?.org_id === session.localOrganizationId
     && rows[0].user_id === session.userId && typeof rows[0].role === 'string'
     && rows[0].role.trim().length > 0;

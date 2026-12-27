@@ -9,13 +9,14 @@ import { createEnexiaHandler } from '../../api/_enexiaAuth.js';
 import { createEnexiaExchangeHandler } from '../../api/_enexiaExchange.js';
 import { atlasReader, parseReference } from '../../src/features/vault/atlasReference.ts';
 import { destination } from '../../src/enexia/platform.ts';
+import { pairedBrowser } from './paired-browser.mjs';
 import { prepareStore } from './pilot-store.mjs';
 
 const here = new URL('../../', import.meta.url);
 const atlas = new URL('.local/enexia-atlas/', here);
 const git = (root, ...args) => execFileSync('git', args, { cwd: fileURLToPath(root), encoding: 'utf8' }).trim();
 const sha = git(atlas, 'rev-parse', 'HEAD');
-assert.equal(sha, '30d3efd75052fc6cab4f17d040ed2b0c4fe3863f', 'Update the pilot binding with the reviewed Atlas commit');
+assert.equal(sha, '7d112ed546e63877d82df15b2547524a91de7801', 'Update the pilot binding with the reviewed Atlas commit');
 assert.equal(git(atlas, 'status', '--porcelain', '--untracked-files=no'), '');
 const release = checkRelease(here);
 assert.deepEqual(checkRelease(atlas), release);
@@ -93,15 +94,33 @@ const pilot = await startPilot({
 });
 const { teams } = pilot;
 let calls = 0;
+let failEvidence = false;
+let afterList;
+let batches = 0;
 async function transport(url, options) {
   const target = new URL(url);
   if (target.origin === issuer && target.pathname.startsWith('/auth/v1/')) return auth(url, options);
-  if (target.origin === issuer) return store.send(url, options);
+  if (target.origin === issuer) {
+    const response = await store.send(url, options);
+    if (afterList && target.pathname === '/rest/v1/rpc/enexia_control') {
+      const { p_command: command } = JSON.parse(options.body);
+      if (command.action === 'entities' && command.request.action === 'list') {
+        const run = afterList;
+        afterList = undefined;
+        await run();
+      }
+    }
+    return response;
+  }
   assert.equal(target.origin, pilot.origin);
   const headers = new Headers(options.headers);
   assert.ok(!issued.has(headers.get('authorization')));
   assert.ok(!headers.has('cookie') && !headers.has('x-enexia-watch-key'));
   calls++;
+  if (target.pathname === '/api/enexia/v1/evidence') {
+    batches++;
+    if (failEvidence) throw Error('synthetic outage');
+  }
   return pilot.send(url, options);
 }
 
@@ -213,7 +232,7 @@ async function login(index, send) {
     body: JSON.stringify(review(patch)),
   });
   return { reader, me, center, atlasInbox, search, select, discover, manage, atlasAdmin, links, backlinks,
-    entities, review, insights, atlasInsights };
+    entities, review, insights, atlasInsights, browser: { cookie, token: session.access_token } };
 }
 
 try {
@@ -258,6 +277,21 @@ try {
   console.log('PASS shell isolation, two independent PKCE grants per org, two scoped viewers and durable watches');
   const [north, south] = users;
   await verifyAdministration(north, south, send);
+  await pairedBrowser({
+    origin, pilot, send, north, south,
+    failEvidence: flag => { failEvidence = flag; },
+    reviseOnRead() {
+      afterList = async () => {
+        const { revision } = await (await north.manage()).json();
+        for (const [offset, enabled] of [[0, false], [1, true]]) {
+          const response = await north.manage({ action: 'toggle', key: 'links', revision: revision + offset, enabled });
+          assert.equal(response.status, 200);
+        }
+      };
+    },
+  });
+  assert.equal(afterList, undefined);
+  assert.equal(failEvidence, false);
   const previousNote = await verifyEntities(north, south);
   const sync = user => user.reader.workflow({ action: 'sync' });
   const [a] = await sync(north);
@@ -643,7 +677,11 @@ async function verifyInsights(north, south, attach) {
   const other = await teams[0].compare();
   const document = { ...north.review().document, id: other.assetId, version: other.version };
   assert.equal((await north.links({ ...attach, relation: 'contradicts', document })).status, 200);
+  const before = { calls, batches };
   const report = await read(north.insights);
+  assert.equal(calls - before.calls, 2);
+  assert.equal(batches - before.batches, 1);
+  console.log('PASS one anchor read and one signed evidence snapshot for the paired review');
   assert.deepEqual(report, await read(north.atlasInsights));
   assert.equal(report.sources.length, 2);
   assert.equal(report.sources[1].title, 'Independent assessment');

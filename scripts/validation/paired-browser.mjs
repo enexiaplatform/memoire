@@ -1,0 +1,155 @@
+// Only the static shell is provided here. Dispatch every application request
+// to the real pilot handlers with the credentials the browser actually sent.
+import assert from 'node:assert/strict';
+import { fileURLToPath } from 'node:url';
+import { chromium } from 'playwright';
+import { build } from 'vite';
+import react from '@vitejs/plugin-react';
+
+async function bundle() {
+  const result = await build({
+    configFile: false, envDir: false, publicDir: false, plugins: [react()], logLevel: 'warn',
+    define: { 'process.env.NODE_ENV': JSON.stringify('production') },
+    build: { write: false, cssCodeSplit: false, lib: {
+      entry: fileURLToPath(new URL('./paired-entry.tsx', import.meta.url)), formats: ['es'], fileName: 'review',
+    } },
+  });
+  const files = (Array.isArray(result) ? result : [result]).flatMap(r => r.output);
+  const chunks = files.filter(f => f.type === 'chunk');
+  assert.equal(chunks.length, 1);
+  const css = files.find(f => f.fileName.endsWith('.css'));
+  assert.ok(css?.source);
+  return { js: chunks[0].code, css: css.source };
+}
+
+export async function pairedBrowser({ origin, pilot, send, north, south, failEvidence, reviseOnRead }) {
+  assert.equal(origin, 'https://memoire-staging.vercel.app');
+  assert.equal(pilot.origin, 'https://atlas-staging.example.test');
+  const assets = await bundle();
+  const browser = await chromium.launch({ channel: 'chrome', args: ['--host-resolver-rules=MAP * ~NOTFOUND'] });
+  const button = (root, name) => root.getByRole('button', { name, exact: true });
+  const label = 'Pilot account 0';
+  const errors = [];
+
+  async function visit(host, user, pin, width, task) {
+    const local = host === 'memoire';
+    const site = local ? origin : pilot.origin;
+    const context = await browser.newContext({ viewport: { width, height: 850 }, serviceWorkers: 'block' });
+    try {
+      if (!local) {
+        const [name, value] = user.browser.cookie.split('=');
+        assert.equal(name, 'atlas_session');
+        await context.addCookies([{ name, value, url: site + '/', httpOnly: true, secure: true, sameSite: 'Lax' }]);
+      }
+      const traffic = [];
+      await context.route('**/*', async route => {
+        const req = route.request();
+        try {
+          const url = new URL(req.url());
+          assert.equal(url.origin, site);
+          const path = url.pathname + url.search;
+          if (req.method() === 'GET') {
+            if (path === '/') return route.fulfill({ contentType: 'text/html', body:
+              '<!doctype html><meta charset="utf-8"><link rel="icon" href="data:,"><link rel="stylesheet" href="/review.css"><div id="root"></div>' });
+            if (path === '/review.js') return route.fulfill({ contentType: 'text/javascript', body: assets.js });
+            if (path === '/review.css') return route.fulfill({ contentType: 'text/css', body: assets.css });
+            throw Error('Unrecognized static request');
+          }
+          assert.equal(req.method(), 'POST');
+          const allowed = local
+            ? ['/api/commercial?resource=enexia-links', '/api/commercial?resource=enexia-insights']
+            : ['/api/enexia/links', '/api/enexia/insights'];
+          assert.ok(allowed.includes(path));
+          const all = await req.allHeaders();
+          assert.equal(new URL(req.frame().url()).origin, site);
+          if (all.origin) assert.equal(all.origin, site);
+          if (all['sec-fetch-site']) assert.equal(all['sec-fetch-site'], 'same-origin');
+          assert.ok(local ? !all.cookie && all.authorization === 'Bearer ' + user.browser.token
+            : !all.authorization && all.cookie === user.browser.cookie);
+          const headers = Object.fromEntries(Object.entries(all).filter(([k]) =>
+            ['content-type', 'authorization', 'cookie', 'origin', 'sec-fetch-site', 'x-memoire-data-workspace'].includes(k)));
+          // At interception Chrome can defer network-only origin metadata.
+          headers.origin ??= new URL(req.frame().url()).origin;
+          const options = { method: 'POST', headers, body: req.postData() };
+          const response = await (local ? send(path, options) : pilot.send(url.href, options));
+          const cache = response.headers.get('cache-control');
+          assert.match(cache, /no-store/);
+          const body = await response.text();
+          assert.doesNotMatch(body, /Hidden detail|Private source|private@example|synthetic outage/);
+          if (response.status !== 200) assert.ok(!body.includes(label));
+          traffic.push([req.postDataJSON().action ?? 'insights', response.status]);
+          return route.fulfill({ status: response.status, body, contentType: 'application/json',
+            headers: { 'cache-control': cache } });
+        } catch (err) {
+          console.error('Paired request check failed', err.name, err.stack?.split('\n').find(line => line.includes('paired-browser.mjs:')));
+          errors.push(err.name);
+          await route.abort();
+        }
+      });
+      const page = await context.newPage();
+      page.on('pageerror', err => errors.push(err.name));
+      page.setDefaultTimeout(10000);
+      await page.goto(site + '/');
+      await page.evaluate(async scope => (await import('/review.js')).mount(scope),
+        { host, ...pin, title: 'Pilot reference', ...(local ? { token: user.browser.token } : {}) });
+      await button(page, 'Linked Memoire records').click();
+      const panel = page.getByRole('region', { name: 'My record links' });
+      await task(panel, traffic);
+      assert.ok(await panel.evaluate(el => el.scrollWidth <= el.clientWidth));
+      assert.equal(page.url(), site + '/');
+      assert.deepEqual(await page.evaluate(() => [sessionStorage.length, localStorage.length]), [0, 0]);
+      assert.deepEqual(errors, []);
+    } finally { await context.close(); }
+  }
+
+  try {
+    const [a, b] = pilot.teams;
+    await visit('memoire', north, a.pin, 390, async (panel, traffic) => {
+      await panel.getByLabel('Record name').fill('Pilot account');
+      await button(panel, 'Find records').click();
+      await panel.getByLabel('Document relationship').selectOption('supports');
+      await button(panel, 'Review link').click();
+      await button(panel, 'Confirm link').click();
+      await panel.getByText('Record linked.').waitFor();
+
+      // A missing response must not become a partial report.
+      failEvidence(true);
+      try {
+        await button(panel, 'Review linked evidence').click();
+        await panel.getByRole('alert').waitFor();
+        assert.deepEqual(traffic.at(-1), ['insights', 404]);
+        assert.ok(!(await panel.innerText()).includes(label));
+      } finally { failEvidence(false); }
+      await button(panel, 'Refresh links').click();
+      await button(panel, 'Review linked evidence').click();
+      await panel.getByText('Review due soon').waitFor();
+      assert.equal(traffic.filter(([op]) => op === 'attach').length, 1);
+      reviseOnRead();
+      await button(panel, 'Back to links').click();
+      await panel.getByRole('alert').waitFor();
+      assert.deepEqual(traffic.at(-1), ['list', 403]);
+      assert.ok(!(await panel.innerText()).includes(label));
+      await button(panel, 'Refresh links').click();
+      await panel.getByText(label, { exact: true }).waitFor();
+    });
+    await visit('atlas', south, b.pin, 390, async panel => {
+      await panel.getByText('No records linked to this version.').waitFor();
+      assert.ok(!(await panel.innerText()).includes(label));
+    });
+    await visit('atlas', north, a.pin, 1366, async (panel, traffic) => {
+      await panel.getByText(label, { exact: true }).waitFor();
+      await button(panel, 'Review linked evidence').click();
+      await panel.getByText('Review due soon').click();
+      await panel.getByText(/Pilot reference/).waitFor();
+      await button(panel, 'Back to links').click();
+      await button(panel, 'Remove link').click();
+      await button(panel, 'Confirm removal').click();
+      await panel.getByText('Link removed.').waitFor();
+      assert.equal(traffic.filter(([op]) => op === 'remove').length, 1);
+    });
+    await visit('memoire', north, a.pin, 1366, async panel => {
+      await panel.getByText('No records linked to this version.').waitFor();
+    });
+    console.log('PASS paired Chrome UI with real handlers, two organizations, policy revision in flight, transport recovery and exactly one link mutation per action');
+  } finally { await browser.close(); }
+}
