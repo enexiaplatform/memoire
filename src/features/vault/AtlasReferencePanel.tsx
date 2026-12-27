@@ -11,7 +11,7 @@ import { atlasReader, parseReference, reviewDeadline, type AtlasSummary } from '
 export function AtlasReferencePanel() {
   const { user, session, loading } = useAuthContext();
   const demo = useDemoWorkspaceMode();
-  const [approved, approve] = useState<{ session: typeof session; workflows: boolean; references: boolean; linkSpaces: string[]; insights?: boolean } | null>(null);
+  const [approved, approve] = useState<{ session: typeof session; workflows: boolean; references: boolean; linkSpaces: string[]; insights?: boolean; copilot?: 'local' | 'groq' } | null>(null);
   // Named workspaces have a different data owner. They cannot use a personal grant.
   const eligible = !loading && !demo && !getActiveWorkspaceScope() && session?.user.id === user?.id;
   useEffect(() => {
@@ -25,8 +25,8 @@ export function AtlasReferencePanel() {
       approve(null);
     }, ttl);
     void atlasReader(session.access_token, controller.signal).capabilities()
-      .then(({ enabled, workflows, references, insights, linkSpaces = [] }) => {
-        if (enabled && !controller.signal.aborted) approve({ session, workflows, insights, linkSpaces, references: references !== false });
+      .then(({ enabled, workflows, references, insights, copilot, linkSpaces = [] }) => {
+        if (enabled && !controller.signal.aborted) approve({ session, workflows, insights, copilot, linkSpaces, references: references !== false });
       })
       .catch(() => { /* A disabled or unavailable integration leaves the Vault unchanged. */ });
     return () => { controller.abort(); window.clearTimeout(expiry); };
@@ -36,14 +36,14 @@ export function AtlasReferencePanel() {
   if (!eligible || !session || approved?.session !== session) return null;
   if (!approved.references) return approved.workflows
     ? <AtlasWatchList token={session.access_token} preview={null} clearPreview={noop} /> : null;
-  return <Reader token={session.access_token} workflows={approved.workflows} linkSpaces={approved.linkSpaces} insights={approved.insights} />;
+  return <Reader token={session.access_token} workflows={approved.workflows} linkSpaces={approved.linkSpaces} insights={approved.insights} copilot={approved.copilot} />;
 }
 
 function noop() { /* Reference previews are disabled by policy. */ }
 
 type Status = 'empty' | 'invalid' | 'checking' | 'unavailable' | 'changed' | 'expired' | AtlasSummary;
 
-function Reader({ token, workflows, linkSpaces, insights }: { token: string; workflows: boolean; linkSpaces: string[]; insights?: boolean }) {
+function Reader({ token, workflows, linkSpaces, insights, copilot }: { token: string; workflows: boolean; linkSpaces: string[]; insights?: boolean; copilot?: 'local' | 'groq' }) {
   const [text, setText] = useState('');
   const [status, setStatus] = useState<Status>('empty');
   const current = useRef<AbortController | null>(null);
@@ -130,7 +130,7 @@ function Reader({ token, workflows, linkSpaces, insights }: { token: string; wor
         )}
       </div>
       {resolved && pin && linkSpaces.includes(pin.workspaceId) &&
-        <EntityLinks insights={insights} key={text} host="memoire" token={token} {...pin} title={status.title} />}
+        <EntityLinks copilot={copilot} insights={insights} key={text} host="memoire" token={token} {...pin} title={status.title} />}
       {workflows && <AtlasWatchList token={token} preview={resolved ? parseReference(text) : null} clearPreview={clear}
         openPreview={pin => void check(['atlas', pin.workspaceId, pin.assetId, pin.version].join(':'))} />}
     </section>

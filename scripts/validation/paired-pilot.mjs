@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { copilotSchema, fingerprint } from '../../enexia/copilot.mjs';
 import { checkRelease } from '../enexia-release.mjs';
 import { fixture } from '../enexia-idp-fixture.mjs';
 import { createEnexiaHandler } from '../../api/_enexiaAuth.js';
@@ -16,7 +17,7 @@ const here = new URL('../../', import.meta.url);
 const atlas = new URL('.local/enexia-atlas/', here);
 const git = (root, ...args) => execFileSync('git', args, { cwd: fileURLToPath(root), encoding: 'utf8' }).trim();
 const sha = git(atlas, 'rev-parse', 'HEAD');
-assert.equal(sha, '7d112ed546e63877d82df15b2547524a91de7801', 'Update the pilot binding with the reviewed Atlas commit');
+assert.equal(sha, '335c88e7ee972519febbcce4b7dffa77842197b8', 'Update the pilot binding with the reviewed Atlas commit');
 assert.equal(git(atlas, 'status', '--porcelain', '--untracked-files=no'), '');
 const release = checkRelease(here);
 assert.deepEqual(checkRelease(atlas), release);
@@ -72,7 +73,26 @@ async function auth(url, options) {
   });
 }
 
+const modelKey = 'gsk_' + randomBytes(24).toString('hex');
+const modelKeys = JSON.stringify({ [organizations[0].id]: modelKey });
+let generations = 0;
+let duringGeneration;
+async function modelFetch(url, options) {
+  assert.equal(url, 'https://api.groq.com/openai/v1/chat/completions');
+  assert.equal(options.headers.Authorization, 'Bearer ' + modelKey);
+  assert.equal(options.credentials, 'omit');
+  assert.doesNotMatch(options.body, /Pilot|Private|Hidden detail|Independent assessment|[a-f0-9]{8}-[a-f0-9]{4}-/);
+  const data = JSON.parse(JSON.parse(options.body).messages[1].content);
+  assert.equal(data.rows.length, 1);
+  assert.equal(data.rows[0].kind, 'account');
+  generations++;
+  if (duringGeneration) await duringGeneration();
+  const content = JSON.stringify({ items: [{ record: data.rows[0].record, comment: 'Check the evidence first.' }] });
+  return Response.json({ choices: [{ finish_reason: 'stop', message: { role: 'assistant', content } }] });
+}
+
 const pilot = await startPilot({
+  modelFetch, modelKeys,
   issuer, organizations, fetchImpl: auth,
   controlFetch(url, options) {
     if (url === issuer + '/rest/v1/rpc/enexia_landing') {
@@ -126,7 +146,7 @@ async function transport(url, options) {
 
 function client(env) {
   const signIn = createEnexiaHandler({ env, fetchImpl: transport });
-  const exchange = createEnexiaExchangeHandler({ env, fetchImpl: transport });
+  const exchange = createEnexiaExchangeHandler({ env, fetchImpl: transport, modelFetch });
   return async (path, options = {}) => {
     const url = new URL(path, origin);
     assert.equal(url.origin, origin);
@@ -231,13 +251,19 @@ async function login(index, send) {
     method: 'POST', headers: { cookie, origin: pilot.origin, 'content-type': 'application/json' },
     body: JSON.stringify(review(patch)),
   });
-  return { reader, me, center, atlasInbox, search, select, discover, manage, atlasAdmin, links, backlinks,
+  const ask = input => operation('copilot', input);
+  const atlasAsk = input => pilot.send(pilot.origin + '/api/enexia/copilot', {
+    method: 'POST', headers: { cookie, origin: pilot.origin, 'content-type': 'application/json' },
+    body: JSON.stringify(input),
+  });
+  return { ask, atlasAsk, reader, me, center, atlasInbox, search, select, discover, manage, atlasAdmin, links, backlinks,
     entities, review, insights, atlasInsights, browser: { cookie, token: session.access_token } };
 }
 
 try {
   store = await prepareStore({ teams, organizations, issuer });
   const env = {
+    ENEXIA_COPILOT_KEYS: modelKeys,
     VERCEL_ENV: 'preview', ENEXIA_APP_ORIGIN: origin,
     MEMOIRE_STAGING_PROJECT_REF: ref, SUPABASE_URL: issuer, VITE_SUPABASE_URL: issuer,
     VITE_SUPABASE_ANON_KEY: apiKey, ENEXIA_SSO_SECRET: randomBytes(32).toString('base64url'),
@@ -277,6 +303,13 @@ try {
   console.log('PASS shell isolation, two independent PKCE grants per org, two scoped viewers and durable watches');
   const [north, south] = users;
   await verifyAdministration(north, south, send);
+  assert.equal((await north.reader.capabilities()).copilot, undefined);
+  assert.equal((await north.atlasAdmin({ action: 'toggle', revision: 15, key: 'copilot', enabled: true })).status, 200);
+  assert.equal((await north.reader.capabilities()).copilot, 'local');
+  assert.equal((await north.atlasAdmin({ action: 'toggle', revision: 16, key: 'generation', enabled: true })).status, 200);
+  assert.equal((await north.reader.capabilities()).copilot, 'groq');
+  assert.equal((await (await north.me()).json()).workspaces[0].copilot, 'groq');
+  assert.equal((await south.reader.capabilities()).copilot, undefined);
   await pairedBrowser({
     origin, pilot, send, north, south,
     failEvidence: flag => { failEvidence = flag; },
@@ -290,6 +323,7 @@ try {
       };
     },
   });
+  assert.equal(generations, 2);
   assert.equal(afterList, undefined);
   assert.equal(failEvidence, false);
   const previousNote = await verifyEntities(north, south);
@@ -692,6 +726,7 @@ async function verifyInsights(north, south, attach) {
   assert.ok(!JSON.stringify(report).includes(other.assetId));
   assert.deepEqual((await read(south.insights)).records, []);
   console.log('PASS paired evidence review, five record kinds, conflicting releases and organization isolation');
+  await verifyCopilot(north, south, initial, report);
 
   const { revision } = await (await north.manage()).json();
   const toggle = (revision, enabled) => north.manage({ action: 'toggle', key: 'insights', revision, enabled });
@@ -706,4 +741,60 @@ async function verifyInsights(north, south, attach) {
   assert.deepEqual(await read(north.insights), initial);
   assert.deepEqual(await read(north.atlasInsights), initial);
   console.log('PASS insight policy independent of linking and revoked comparison contributes no title or signal');
+}
+
+async function verifyCopilot(north, south, initial, report) {
+  const local = { ...north.review(), schema: copilotSchema, topic: 'risks', digest: await fingerprint(report),
+    mode: 'local', question: '', consent: false };
+  const ai = { ...local, mode: 'groq', question: 'What should I compare?', consent: true };
+  const before = generations;
+  const read = async promise => {
+    const response = await promise;
+    assert.equal(response.status, 200);
+    assert.match(response.headers.get('cache-control'), /no-store/);
+    const data = await response.json();
+    assert.equal(data.digest, local.digest);
+    assert.doesNotMatch(JSON.stringify(data), /Pilot|Private|Independent assessment|What should I compare/);
+    return data;
+  };
+  assert.equal((await north.ask({ ...ai, consent: false })).status, 400);
+  assert.equal((await north.atlasAsk({ ...ai, organizationId: organizations[1].id })).status, 400);
+  assert.equal((await south.ask(ai)).status, 403);
+  assert.equal((await south.atlasAsk(ai)).status, 404);
+  const foreign = { ...ai, workspaceId: teams[1].pin.workspaceId };
+  assert.equal((await north.ask(foreign)).status, 404);
+  assert.equal((await north.atlasAsk(foreign)).status, 404);
+  assert.equal((await north.atlasAsk({ ...ai, digest: await fingerprint(initial) })).status, 404);
+  const brief = await read(north.ask(local));
+  assert.deepEqual(brief.items, [{ record: 0, comment: null }]);
+  assert.deepEqual(await read(north.atlasAsk(local)), brief);
+  assert.equal(generations, before);
+  const answer = await read(north.atlasAsk(ai));
+  assert.deepEqual(answer.items, [{ record: 0, comment: 'Check the evidence first.' }]);
+  assert.deepEqual(await read(north.ask(ai)), answer);
+  assert.equal(generations, before + 2);
+
+  // Revoke and restore the grant during generation. The response must
+  // still be discarded because the org revision has advanced.
+  const { revision } = await (await north.atlasAdmin()).json();
+  duringGeneration = async () => {
+    for (const [offset, enabled] of [[0, false], [1, true]]) {
+      const changed = await north.atlasAdmin({ action: 'toggle', key: 'generation', revision: revision + offset, enabled });
+      assert.equal(changed.status, 200);
+    }
+  };
+  try {
+    const rejected = await north.ask(ai);
+    assert.equal(rejected.status, 404);
+    assert.doesNotMatch(await rejected.text(), /Check the evidence|Pilot/);
+    assert.equal((await (await north.atlasAdmin()).json()).revision, revision + 2);
+  } finally { duringGeneration = undefined; }
+
+  store.lastCopilotSlot(0);
+  const race = await Promise.all([north.ask(ai), north.atlasAsk(ai)]);
+  assert.deepEqual(race.map(r => r.status).sort(), [200, 404]);
+  assert.equal(generations, before + 4);
+  assert.deepEqual(await read(north.ask(local)), brief);
+  assert.equal((await (await north.backlinks()).json()).items.length, 5);
+  console.log('PASS paired Copilot with isolated grants, projected model input, live revocation and one shared daily budget');
 }
