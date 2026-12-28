@@ -90,7 +90,7 @@ jobs:
           ref: ff7ec32d67f155b9935d3ce48d7c9b4d80aee83a
           path: .local/enexia-atlas
           persist-credentials: false
-      - name: Validate Enexia Phases 1–14 with paired Chrome sessions and an isolated database
+      - name: Validate Enexia Phases 1–15 with paired Chrome sessions and an isolated database
         env:
           PLAN_TEST_PG_CONTAINER: ${{ job.services.pg.id }}
         run: |
