@@ -132,11 +132,15 @@ export async function pairedBrowser({ origin, pilot, send, north, south, failEvi
         assert.match(await metrics.innerText(), /Atlas releases/i);
         assert.ok(!(await dialog.innerText()).includes(label));
         assert.ok(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth + 1));
+        await button(dialog, 'Watches added').click();
+        await dialog.getByText(/Watches added · .+\/14 days captured/).waitFor();
         await button(dialog, 'Workspace totals').click();
         await dialog.getByText(/Totals across active/).waitFor();
         assert.equal(await dialog.getByText(/Ask Copilot/).count(), 0);
         await button(dialog, '30d').click();
         await dialog.getByRole('columnheader', { name: 'Last 30d' }).waitFor();
+        await dialog.getByText(/Links added · .+\/60 days captured/).waitFor();
+        assert.ok(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth + 1));
         assert.deepEqual(traffic.slice(-3), [['report', 200], ['report', 200], ['report', 200]]);
         await button(dialog, 'Close Enexia Home').click();
         await dialog.waitFor({ state: 'hidden' });
