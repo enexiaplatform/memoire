@@ -142,6 +142,14 @@ export async function pairedBrowser({ origin, pilot, send, north, south, failEvi
         await dialog.getByText(/Links added · .+\/60 days captured/).waitFor();
         assert.ok(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth + 1));
         assert.deepEqual(traffic.slice(-3), [['report', 200], ['report', 200], ['report', 200]]);
+        await button(dialog, 'Open goals').click();
+        await dialog.getByText('No objective set for this quarter.').waitFor();
+        await button(dialog, 'Set objective').click();
+        await dialog.getByLabel('Objective', { exact: true }).fill('Quarterly review');
+        await dialog.getByLabel('Measure and unit').fill('Reviews');
+        await dialog.getByLabel('actual', { exact: true }).fill('65');
+        assert.ok(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth + 1));
+        await button(dialog, 'Cancel').click();
         await button(dialog, 'Close Enexia Home').click();
         await dialog.waitFor({ state: 'hidden' });
         console.log('PASS analytics dashboard, personal and team views, period selection', host, width);
