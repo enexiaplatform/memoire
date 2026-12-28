@@ -142,6 +142,13 @@ export async function pairedBrowser({ origin, pilot, send, north, south, failEvi
         await dialog.getByText(/Links added · .+\/60 days captured/).waitFor();
         assert.ok(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth + 1));
         assert.deepEqual(traffic.slice(-3), [['report', 200], ['report', 200], ['report', 200]]);
+        await button(dialog, 'Open alerts').click();
+        const center = dialog.getByRole('region', { name: 'Notification and automation center' });
+        await center.getByText(/unread · .* UTC/).waitFor();
+        assert.equal(await center.getByRole('group').count(), 3);
+        assert.ok(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth + 1));
+        await button(dialog, 'Close alerts').click();
+        console.log('PASS in-app notification center', host, width);
         await button(dialog, 'Open goals').click();
         await dialog.getByText('No objective set for this quarter.').waitFor();
         await button(dialog, 'Set objective').click();
