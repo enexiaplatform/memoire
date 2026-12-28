@@ -125,6 +125,18 @@ export async function pairedBrowser({ origin, pilot, send, north, south, failEvi
       assert.ok(await panel.evaluate(el => el.scrollWidth <= el.clientWidth));
       if (user === north && (width === 390 || !local)) {
         await button(page, 'Enexia apps').click();
+        await page.getByRole('button', { name: /App Marketplace/ }).click();
+        const market = page.getByRole('dialog', { name: 'App Marketplace' });
+        await market.getByRole('searchbox').fill('Helm');
+        await market.getByRole('article').getByText('Preview', { exact: true }).waitFor();
+        assert.equal(await market.getByRole('article').count(), 1);
+        assert.equal(await market.getByRole('article').getByRole('button').count(), 0);
+        await market.getByRole('searchbox').fill('');
+        await button(market, local ? 'Disable Atlas' : 'Disable Memoire').click();
+        await button(market, 'Cancel').click();
+        assert.ok(await market.evaluate(el => el.scrollWidth <= el.clientWidth + 1));
+        await button(market, '← Home').click();
+        console.log('PASS marketplace search, preview and cancel', host, width);
         await page.getByRole('button', { name: /Unified analytics/ }).click();
         const dialog = page.getByRole('dialog', { name: 'Unified analytics' });
         const metrics = dialog.getByRole('region', { name: 'Current snapshot' });
