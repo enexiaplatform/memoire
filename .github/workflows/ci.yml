@@ -87,10 +87,10 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: enexiaplatform/atlas
-          ref: 22c790293a9e59e0edfb3bc51e76d224b3b62404
+          ref: e7e980906b1a1b8233ec560b2697cab8e4905d9e
           path: .local/enexia-atlas
           persist-credentials: false
-      - name: Validate Enexia Phases 1–17 with paired Chrome sessions and an isolated database
+      - name: Validate Enexia Phases 1–18 with paired Chrome sessions and an isolated database
         env:
           PLAN_TEST_PG_CONTAINER: ${{ job.services.pg.id }}
         run: |
