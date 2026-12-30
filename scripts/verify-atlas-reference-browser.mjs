@@ -93,6 +93,8 @@ export async function checkAtlasReference(page, base, named) {
       control.revision++;
     }
     return route.fulfill({ json: { ...control, actor: id, apps: ['memoire', 'atlas'],
+      governance: { organizationId: id, scope: 'a'.repeat(64), current: false,
+        reviewedAt: null, reviewedRevision: null, pauseConnections: false, restrictAI: false },
       members: [{ id, name: 'Pilot owner', role: 'owner', active: true, department: null,
         connected: true, apps: ['memoire', 'atlas'] }],
       departments: changes.map(row => ({ id: workspaceId, name: row.name })), audit: [] } });
@@ -193,6 +195,11 @@ export async function checkAtlasReference(page, base, named) {
   await page.getByRole('button', { name: 'Enexia administration' }).click();
   const admin = page.getByRole('dialog', { name: 'Enexia administration' });
   await admin.getByText(/Pilot owner/).waitFor();
+  await admin.getByRole('button', { name: 'Governance', exact: true }).click();
+  await admin.getByRole('button', { name: 'Restrict AI', exact: true }).click();
+  await admin.getByRole('button', { name: 'Cancel', exact: true }).click();
+  assert.equal(changes.length, 0);
+  await admin.getByRole('heading', { name: 'Access review · Review due' }).waitFor();
   await admin.getByRole('button', { name: 'Organization', exact: true }).click();
   await admin.getByLabel('New department').fill('Research team');
   await admin.getByRole('button', { name: 'Add department' }).click();
