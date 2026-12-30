@@ -166,6 +166,7 @@ export async function pairedBrowser({ origin, pilot, send, north, south, failEvi
             animations: 'disabled',
           });
         };
+        assert.ok(await openMarket.evaluate(el => getComputedStyle(el).borderTopStyle === 'solid'));
         await capture(home, 'home');
         await openMarket.click();
         const market = page.getByRole('dialog', { name: 'App Marketplace' });
@@ -175,6 +176,11 @@ export async function pairedBrowser({ origin, pilot, send, north, south, failEvi
         await page.setViewportSize({ width: 320, height: 680 });
         assert.ok(await market.evaluate(el => el.scrollWidth <= el.clientWidth + 1));
         assert.ok(await field.evaluate(el => el.offsetHeight >= 44));
+        assert.ok(await field.evaluate(el => {
+          const ctx = document.createElement('canvas').getContext('2d');
+          ctx.font = getComputedStyle(el).font;
+          return ctx.measureText(el.placeholder).width <= el.clientWidth;
+        }), 'Marketplace placeholder must fit at 320px');
         await field.fill('no app matches');
         await button(market, 'Reset filters').click();
         assert.equal(await field.inputValue(), '');
