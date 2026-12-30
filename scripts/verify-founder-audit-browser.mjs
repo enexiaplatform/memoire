@@ -157,7 +157,13 @@ try {
     await page.getByRole('navigation', { name: 'Primary', exact: true }).getByRole('link', { name: 'Plan', exact: true }).click();
     await page.waitForURL('**/app/timeline');
     await page.getByRole('heading', { name: 'Commitments', exact: true }).waitFor();
-    await page.getByText(/Send the revised quotation.*Fictional Northbridge Lab/).first().waitFor();
+    const ledger = page.getByRole('region', { name: 'Commitments', exact: true });
+    await ledger.getByText('1 open', { exact: true }).waitFor();
+    await ledger.getByRole('button', { name: 'Show list', exact: true }).click();
+    // The next day can be on this week's board or outside the displayed week.
+    const folded = ledger.getByRole('button', { name: 'List them', exact: true });
+    if (await folded.isVisible()) await folded.click();
+    await ledger.getByRole('listitem').filter({ hasText: /Send the revised quotation.*Fictional Northbridge Lab/ }).waitFor();
     console.log('Empty scenario preserved the first promise with no account or deal creation');
   });
 } finally {
