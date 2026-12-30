@@ -20,6 +20,8 @@ import { PageContainer, PageHeader } from '../../components/layout/PageFrame';
 import { KnowledgeGraphCanvas } from './KnowledgeGraphCanvas';
 import { KnowledgeDrawer } from './KnowledgeDrawer';
 import { NewKnowledgeModal, type KnowledgePrefill } from './NewKnowledgeModal';
+import { DiscoverySettings } from './MemoireDiscovery';
+import { AtlasReferencePanel } from './AtlasReferencePanel';
 import { VaultLibrary } from './VaultLibrary';
 import { VaultTimeline } from './VaultTimeline';
 import { MapAsList } from './MapAsList';
@@ -318,6 +320,9 @@ export function BusinessVaultPage() {
           </>
         }
       />
+
+      {view === 'library' && !sampleDataActive && <AtlasReferencePanel />}
+      {view === 'library' && !sampleDataActive && <DiscoverySettings notes={knowledge} />}
 
       {!hasAnything ? (
         <EmptyState />

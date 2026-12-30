@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { AlertTriangle, Banknote, ChevronDown, Plus, RefreshCw, Trash2 } from 'lucide-react';
 import { useAuthContext } from '../../auth/authContext';
@@ -18,6 +18,7 @@ import {
   resolveOrderReceivableTerms,
 } from '../../services/orderReceivableStore';
 import { RECEIVABLES_SYNCED_EVENT } from '../../services/orderReceivableSync';
+import { guardLocalWorkspaceScope } from '../../services/localWorkspaceOwner';
 import { hasLocalSampleData } from '../../utils/dataMode';
 import { loadOrderCostsForWorkspace } from '../../services/orderCostStore';
 import type { OrderCostRecord } from '../../utils/orderMargin';
@@ -26,12 +27,13 @@ import { loadOrderMilestonesForWorkspace } from '../../services/orderMilestoneSt
 import {
   agingBucketLabels,
   buildReceivables,
-  createPaymentReceipt,
+  referencedPaymentReceipt,
+  ReceiptIntegrityError,
   validatePaymentReceiptDate,
   type OrderReceivable,
   type OrderReceivableRecord,
 } from '../../utils/receivables';
-import { describeInstallment, parsePaymentTerm } from '../../utils/paymentTerms';
+import { describeInstallment, parsePaymentTerm, PaymentScheduleIntegrityError } from '../../utils/paymentTerms';
 import { formatBaseCurrencyAmount, formatCurrencyAmount, formatCompactBaseAmount, getReportingCurrency } from '../../utils/money';
 import { formatSafeBusinessDate, isValidBusinessDate, todayDateKey } from '../../utils/safeDate';
 import { pluralizeCount } from '../../utils/numberFormat';
@@ -400,26 +402,81 @@ function ReceivableRow({
   const [amount, setAmount] = useState('');
   const [receivedOn, setReceivedOn] = useState(todayDateKey());
   const [method, setMethod] = useState('');
+  const [reference, setReference] = useState('');
+  const [paymentMessage, setPaymentMessage] = useState('');
   const [paymentError, setPaymentError] = useState('');
+  const [duplicateCheck, setDuplicateCheck] = useState<{ fields: string; ids: string }>();
+  const receiptFields = JSON.stringify([order.opportunityId, order.currency, amount, receivedOn, method, reference]);
+  const duplicateWarning = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (duplicateCheck?.fields === receiptFields) duplicateWarning.current?.focus();
+  }, [duplicateCheck, receiptFields]);
+  const recording = useRef(false);
+  const [savingPayment, setSavingPayment] = useState(false);
+  const { user } = useAuthContext();
   const [deliveredOn, setDeliveredOn] = useState(record?.deliveredOn || '');
 
-  const bank = () => {
+  const bank = async (confirmedMatch?: string) => {
+    if (recording.current) return;
     setPaymentError('');
+    setPaymentMessage('');
     const parsed = Number(amount);
     if (!Number.isFinite(parsed) || parsed === 0) return;
+    recording.current = true;
+    setSavingPayment(true);
     try {
+      const assertCurrentScope = guardLocalWorkspaceScope(sampleDataActive ? undefined : user?.id);
       validatePaymentReceiptDate(receivedOn);
+      const receipt = await referencedPaymentReceipt(order.opportunityId, reference, {
+        amount: parsed, currency: order.currency, receivedOn, method,
+      });
+      let checkedAccountReceipts = false;
+      if (!reference.trim() && !sampleDataActive && user?.id && navigator.onLine) {
+        try {
+          const refreshed = await loadOrderReceivablesForWorkspace(user.id, false, { requireCloud: true });
+          assertCurrentScope();
+          onRecordsChanged(refreshed);
+          checkedAccountReceipts = true;
+        } catch (error) {
+          assertCurrentScope();
+          if (error instanceof ReceiptIntegrityError || error instanceof PaymentScheduleIntegrityError) throw error;
+        }
+      }
+      assertCurrentScope();
+      const existingReceipts = loadOrderReceivables()
+        .filter(row => row.opportunityId === order.opportunityId)
+        .flatMap(row => row.receipts);
+      if (!reference.trim()) {
+        const matchingIds = existingReceipts.filter(entry => entry.amount === receipt.amount
+          && entry.currency === receipt.currency && entry.receivedOn === receipt.receivedOn
+          && entry.method.trim().toLowerCase() === receipt.method.toLowerCase()).map(entry => entry.id).sort();
+        const check = JSON.stringify(matchingIds);
+        if (matchingIds.length && check !== confirmedMatch) {
+          setDuplicateCheck({ fields: receiptFields, ids: check });
+          return;
+        }
+      }
+      const alreadyRecorded = existingReceipts.some(entry => entry.id === receipt.id);
       const next = recordPaymentReceipt({
         opportunityId: order.opportunityId,
-        receipt: createPaymentReceipt({ amount: parsed, currency: order.currency, receivedOn, method }),
+        receipt,
         source: sampleDataActive ? 'demo' : 'user',
         isSample: sampleDataActive,
       });
       onRecordsChanged(next);
+      setDuplicateCheck(undefined);
       setAmount('');
       setMethod('');
+      setReference('');
+      if (alreadyRecorded) setPaymentMessage('This payment reference is already recorded for this order.');
+      else if (!reference.trim() && !sampleDataActive && user?.id && !checkedAccountReceipts) {
+        setPaymentMessage('Saved in this browser. Matching payments on other devices could not be checked.');
+      }
     } catch (error) {
       setPaymentError(error instanceof Error ? error.message : 'The payment could not be recorded.');
+    } finally {
+      recording.current = false;
+      setSavingPayment(false);
     }
   };
 
@@ -533,6 +590,7 @@ function ReceivableRow({
                 <input
                   type="number"
                   value={amount}
+                  disabled={savingPayment}
                   onChange={(event) => setAmount(event.target.value)}
                   className="mt-1 w-40 rounded-lg border border-line px-3 py-2 text-sm"
                   placeholder="0"
@@ -543,6 +601,7 @@ function ReceivableRow({
                 <input
                   type="date"
                   value={receivedOn}
+                  disabled={savingPayment}
                   max={todayDateKey()}
                   onChange={(event) => setReceivedOn(event.target.value)}
                   className="mt-1 rounded-lg border border-line px-3 py-2 text-sm"
@@ -553,6 +612,7 @@ function ReceivableRow({
                 <input
                   type="text"
                   value={method}
+                  disabled={savingPayment}
                   onChange={(event) => setMethod(event.target.value)}
                   className="mt-1 w-44 rounded-lg border border-line px-3 py-2 text-sm"
                   placeholder="Bank transfer"
@@ -560,31 +620,49 @@ function ReceivableRow({
               </label>
               <button
                 type="button"
-                onClick={bank}
-                disabled={!Number(amount)}
+                onClick={() => void bank()}
+                disabled={savingPayment || !Number(amount)}
                 className="inline-flex items-center gap-1.5 rounded-full bg-navy px-4 py-2 text-sm font-bold text-white disabled:opacity-40"
               >
                 <Plus className="h-4 w-4" />
                 Record
               </button>
             </div>
+            <label className="mt-2 block text-xs font-semibold text-gray-600">
+              Payment reference (optional)
+              <input type="text" value={reference} maxLength={100} disabled={savingPayment} onChange={event => setReference(event.target.value)}
+                className="mt-1 block w-full max-w-xs rounded-lg border border-line px-3 py-2 text-sm"
+                aria-describedby={`receipt-reference-${order.opportunityId}`} />
+            </label>
+            <p id={`receipt-reference-${order.opportunityId}`} className="mt-1 text-xs text-gray-500">
+              Use the same bank or receipt reference across devices. Without it, matching details can only warn of a possible duplicate.
+            </p>
+            {duplicateCheck?.fields === receiptFields && (
+              <div ref={duplicateWarning} tabIndex={-1} className="mt-2 rounded-lg border border-line p-3 text-sm">
+                <p role="alert">Possible duplicate payment. This order already has a payment with the same amount, date and method.</p>
+                <button type="button" className="min-h-11 font-semibold text-brand-blue underline"
+                  disabled={savingPayment} onClick={() => void bank(duplicateCheck.ids)}>Record as a separate payment</button>
+              </div>
+            )}
+            {paymentMessage && <p role="status" className="mt-2 text-xs text-gray-600">{paymentMessage}</p>}
             {paymentError && <p role="alert" className="mt-2 text-xs font-semibold text-red-700">{paymentError}</p>}
 
             {(record?.receipts.length || 0) > 0 && (
               <ul className="mt-4 space-y-1.5 border-t border-line-soft pt-3">
                 {record?.receipts.map((receipt) => (
                   <li key={receipt.id} className="flex items-center justify-between gap-3 text-xs">
-                    <span className="text-gray-600">
+                    <span className="min-w-0 break-words text-gray-600">
                       <span className="font-bold text-ink">{formatCurrencyAmount(receipt.amount, receipt.currency || order.currency)}</span>
                       {' on '}{formatSafeBusinessDate(receipt.receivedOn)}
                       {receipt.receivedOn > todayDateKey() ? ' · Future date: excluded from received totals' : ''}
                       {!isValidBusinessDate(receipt.receivedOn) ? ' · Invalid date: excluded from received totals' : ''}
                       {receipt.method ? ` · ${receipt.method}` : ''}
+                      {receipt.note && receipt.id.startsWith('rc-ref-') ? ` · Ref. ${receipt.note}` : ''}
                     </span>
                     <button
                       type="button"
                       onClick={() => onRecordsChanged(removePaymentReceipt(order.opportunityId, receipt.id))}
-                      className="inline-flex items-center gap-1 text-gray-400 hover:text-red-600"
+                      className="inline-flex shrink-0 items-center gap-1 text-gray-400 hover:text-red-600"
                       aria-label="Remove this payment"
                     >
                       <Trash2 className="h-3.5 w-3.5" />

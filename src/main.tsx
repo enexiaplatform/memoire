@@ -1,4 +1,7 @@
 import React from 'react';
+import { WorkspaceEntry } from './enexia/WorkspaceEntry';
+import { resolveHint, takeHint } from './enexia/workspace';
+import { currentMemoireSession } from './auth/workspaceSession';
 import { recoverInterruptedRestore } from './services/restoreJournal';
 import ReactDOM from 'react-dom/client';
 import { HelmetProvider } from 'react-helmet-async';
@@ -44,12 +47,15 @@ if (import.meta.env.PROD && 'serviceWorker' in navigator) {
   });
 }
 
+const hint = takeHint(new URL(window.location.href), () => window.history.replaceState(null, '', '/'));
+const destination = recoveryOk && hint !== null ? resolveHint('memoire', hint) : null;
 ReactDOM.createRoot(document.getElementById('root')!).render(
   !recoveryOk ? <main role="alert" style={{ padding: 32 }}>
     <h1>Workspace recovery needs attention</h1>
     <p>A restore was interrupted and this browser could not recover the previous data. Do not clear browser data. Keep your backup and free browser storage, then reload to retry.</p>
     <button onClick={() => window.location.reload()}>Retry recovery</button>
   </main> :
+  destination ? <WorkspaceEntry host="memoire" destination={destination} session={currentMemoireSession} /> :
   <React.StrictMode>
     <HelmetProvider>
       <AuthProvider>

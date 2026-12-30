@@ -1,5 +1,6 @@
 import { Outlet, useLocation } from 'react-router-dom';
 import { lazy, Suspense, useEffect, useRef, useState } from 'react';
+import { QuoteDraftSession } from '../../features/quotes/QuoteMessageEditor';
 import { Sidebar } from './Sidebar';
 import { TopNav } from './TopNav';
 import { MobileTabBar } from './MobileTabBar';
@@ -8,6 +9,7 @@ import { DemoModeBanner } from '../demo/DemoModeBanner';
 import { StorageFailureBanner } from '../common/StorageFailureBanner';
 import { SharedBrowserNotice } from '../common/SharedBrowserNotice';
 import { NoIndex } from '../marketing/PageSeo';
+import { PendingPlanCompletions } from '../common/PendingPlanCompletions';
 import { OfflineCaptureBanner } from '../common/OfflineCaptureBanner';
 import { TrialStatusBanner } from '../common/TrialStatusBanner';
 import { prefetchPrimaryAppRoutes } from '../../utils/routePrefetch';
@@ -22,7 +24,7 @@ const AutomationWorkspaceCard = lazy(() => import('../../features/settings/Prepa
 export function AppShell() {
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const { pathname } = useLocation();
-  const { user } = useAuth();
+  const { user, session } = useAuth();
 
   // Warm every nav destination's chunk once the first screen has settled, so a
   // tab switch renders from memory instead of downloading a page first.
@@ -123,6 +125,7 @@ export function AppShell() {
             capture is real data in a state the operator should know about,
             but it is safe, and the one above it is not. */}
         <OfflineCaptureBanner />
+        <PendingPlanCompletions />
         <DemoModeBanner />
         {/* Last of the banners: the trial is the only one of these that is not
             about the state of the data in front of you. It also stays silent
@@ -135,12 +138,14 @@ export function AppShell() {
               operator has moved on. The rail, the tab bar and the banners are
               all outside it on purpose: a crash inside one destination must
               leave the way out of it working. */}
+          <QuoteDraftSession key={JSON.stringify([session?.user.id, user?.id])}>
           <RouteErrorBoundary key={pathname} route={pathname}>
             <Suspense fallback={<AppContentLoading />}>
               <AutomationWorkspaceCard key={user?.id || 'local'} />
               <Outlet />
             </Suspense>
           </RouteErrorBoundary>
+          </QuoteDraftSession>
         </div>
       </main>
       <MobileTabBar onOpenMenu={() => setMobileNavOpen(true)} menuOpen={mobileNavOpen} />

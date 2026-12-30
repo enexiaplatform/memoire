@@ -22,12 +22,13 @@ import {
   ShieldCheck,
   Target,
 } from 'lucide-react';
+import { dataOwnerForLogin } from '../../services/activeWorkspaceScope';
 import { useAuthContext } from '../../auth/authContext';
 import { useEscapeToClose } from '../../hooks/useEscapeToClose';
 import { DemoJourneyCard } from '../../components/demo/DemoJourneyCard';
 import { SkeletonScreen, SkeletonCard } from '../../components/common/Skeleton';
 import { PageContainer, PageHeader } from '../../components/layout/PageFrame';
-import { isFounderWorkspaceEnabled, isSupabaseConfigured } from '../../lib/demoMode';
+import { isDemoWorkspaceActive, isFounderWorkspaceEnabled, isSupabaseConfigured } from '../../lib/demoMode';
 import type { AccountMemoryRecord } from '../../services/accountStore';
 import { opportunityToFormInput, updateOpportunity, type CrmLiteOpportunity } from '../../services/opportunityStore';
 import type { OperatingContextRecord } from '../../services/operatingContextStore';
@@ -95,6 +96,9 @@ import { MicroPill, Panel } from '../../components/ui/daylight';
 import { darkPillClass, delay, ghostPillClass, tintSurface, type DaylightTone } from '../../components/ui/daylightStyles';
 import { CommercialRiskPanel } from '../threads/CommercialRiskPanel';
 import { ThreadQuickLook } from '../threads/ThreadQuickLook';
+import { QuoteDecisionQueue } from './QuoteDecisionQueue';
+import { selectQuoteFollowUps } from '../../utils/sellerFollowUp';
+import { readReviewPlanOrigin, type ReviewPlanHandoff } from '../../utils/reviewPlanDraft';
 import { useCommercialThreads } from '../threads/useCommercialThreads';
 import { buildBusinessCockpit, nudgeEntityHref } from '../../utils/businessCockpit';
 import { buildMorningBrief } from '../../utils/morningBrief';
@@ -198,7 +202,7 @@ type DashboardCommercialAction = {
  * loading the workspace twice or threading thirty props through a boundary.
  */
 export function TodayPage({ variant = 'today' }: { variant?: 'today' | 'reference' } = {}) {
-  const { user, profile, loading: authLoading, isAuthenticated } = useAuthContext();
+  const { user, session, profile, loading: authLoading, isAuthenticated } = useAuthContext();
   const sampleDataActive = hasLocalSampleData();
   /** Is there actually a cloud copy behind this workspace, or only this browser? */
   const cloudBacked = isAuthenticated && isSupabaseConfigured;
@@ -262,7 +266,8 @@ export function TodayPage({ variant = 'today' }: { variant?: 'today' | 'referenc
    * engines from the same rows, rather than cheaper estimates of them. Null
    * until they arrive, and the cards wait rather than reading zero.
    */
-  const [pictureRecords, setPictureRecords] = useState<{
+  const [loadedPicture, setPictureRecords] = useState<{
+    scope: string;
     receivables: OrderReceivableRecord[];
     costs: OrderCostRecord[];
     milestones: OrderMilestoneRecord[];
@@ -270,6 +275,8 @@ export function TodayPage({ variant = 'today' }: { variant?: 'today' | 'referenc
     /** Weeks confirmed in Review - the first-week path's fifth step. */
     weeklyReviews: WeeklyCommitmentSnapshot[];
   } | null>(null);
+
+  const pictureRecords = loadedPicture?.scope === dailyExecutionScope ? loadedPicture : null;
 
   const refreshDashboard = useCallback(async (options: DashboardLoadOptions = {}) => {
     const sampleActive = hasLocalSampleData();
@@ -512,7 +519,23 @@ export function TodayPage({ variant = 'today' }: { variant?: 'today' | 'referenc
   ), [variant, data]);
   // The Commercial Kernel view of the same workspace: threads derived from the
   // records already loaded, and the deterministic recommendations about them.
-  const { threads: commercialThreads, rankedRecommendations: kernelRecommendations, attentionError, attentionScope, workspace: kernelWorkspace } = useCommercialThreads();
+  const { threads: commercialThreads, rankedRecommendations: kernelRecommendations, attentionError, attentionLoading,
+    attentionUnavailable, attentionRetrying, retryAttention, attentionScope, attentionSources, workspaceName, workspace: kernelWorkspace,
+    planItems: kernelPlanItems } = useCommercialThreads();
+  const canPlan = !authLoading && ((!sampleDataActive && session && dataOwnerForLogin(session.user.id) === user?.id)
+    || (!session && isDemoWorkspaceActive()));
+  const quoteFollowUps = canPlan && !attentionLoading && !attentionError && !attentionUnavailable && kernelWorkspace && attentionSources
+    ? selectQuoteFollowUps(kernelRecommendations, kernelWorkspace, kernelPlanItems, attentionSources, sampleDataActive)
+    : [];
+  const verifiedFollowUp = !attentionLoading && !attentionError && !attentionUnavailable
+    ? kernelRecommendations.find(item => item.verifiedPrerequisiteId && !kernelPlanItems.some(row => row.reviewProposal?.proposalId === item.id))
+    : undefined;
+
+  const followUpOrigin = verifiedFollowUp && verifiedFollowUp.opportunityId
+    && canPlan
+    && readReviewPlanOrigin({ proposalId: verifiedFollowUp.id, sourceRecordIds: verifiedFollowUp.sourceRecordIds });
+  const followUpDraft = followUpOrigin && followUpOrigin.sourceRecordIds.every(id => typeof attentionSources?.get(id) === 'string')
+    ? { ...followUpOrigin, scope: attentionScope } : undefined;
 
   // The quietest threads are the point of a control tower - a thread that has
   // been moving does not need watching.
@@ -604,12 +627,12 @@ export function TodayPage({ variant = 'today' }: { variant?: 'today' | 'referenc
       loadSupplierCommitmentsForWorkspace(dataUserId, sampleDataActive),
       loadWeeklyCommitmentsForWorkspace(dataUserId, sampleDataActive),
     ]).then(([receivables, costs, milestones, supplierCommitments, weeklyReviews]) => {
-      if (active) setPictureRecords({ receivables, costs, milestones, supplierCommitments, weeklyReviews });
+      if (active) setPictureRecords({ scope: dailyExecutionScope, receivables, costs, milestones, supplierCommitments, weeklyReviews });
     }).catch(error => {
       if (active) { setPictureRecords(null); setCashLoadError(error instanceof Error ? error.message : 'The collection data could not be loaded.'); }
     });
     return () => { active = false; };
-  }, [authLoading, sampleDataActive, user?.id, variant]);
+  }, [authLoading, dailyExecutionScope, sampleDataActive, user?.id, variant]);
 
   const handleLoadDemoSandbox = async () => {
     loadSampleDataset();
@@ -785,7 +808,9 @@ export function TodayPage({ variant = 'today' }: { variant?: 'today' | 'referenc
         {/* The watch-list read three other ways. Each is derived from the same
             records as the alarms on Today, with the rule and the threshold
             behind them shown - which is reference, not a first action. */}
-        <CommercialRiskPanel key={attentionScope} recommendations={kernelRecommendations} attention loadError={attentionError} title="Commercial attention" />
+        <CommercialRiskPanel key={attentionScope} recommendations={kernelRecommendations} attention loadError={attentionError}
+          loading={attentionLoading} unavailable={attentionUnavailable} retrying={attentionRetrying} onRetryEvidence={retryAttention}
+          workspaceName={workspaceName} reviewSources={attentionSources} title="Commercial attention" />
         {commercialThreads.length > 0 && (
           <section aria-label="Commercial threads">
             <div className="mb-2 flex items-baseline justify-between">
@@ -1052,7 +1077,10 @@ export function TodayPage({ variant = 'today' }: { variant?: 'today' | 'referenc
                   in, not a second list of things to do. */}
               <div className="grid grid-cols-1 gap-[18px] xl:grid-cols-[minmax(0,1.62fr)_minmax(0,1fr)] xl:items-start">
                 <div className="flex min-w-0 flex-col gap-[18px]">
-                  <TodayTopThreeActions actions={todayCenter.topActions} dealCount={pipelinePicture.dealCount} />
+                  <TodayTopThreeActions actions={todayCenter.topActions} dealCount={pipelinePicture.dealCount} verifiedFollowUp={verifiedFollowUp} followUpDraft={followUpDraft} />
+                  <QuoteDecisionQueue key={attentionScope} items={quoteFollowUps} scope={attentionScope}
+                    activities={kernelWorkspace?.activities || []} suppliers={pictureRecords?.supplierCommitments}
+                    sample={sampleDataActive} ownerId={user?.id} />
                   {/* Lead exceptions compete for the three moves on rank, and on a
                       busy book overdue money rightly wins. They are not allowed to
                       vanish for that: whatever did not make the three is named
@@ -1480,7 +1508,12 @@ function TodayLeadExceptions({ signals, shownActionIds }: { signals: LeadSignal[
   );
 }
 
-function TodayTopThreeActions({ actions, dealCount }: { actions: TodayCommandAction[]; dealCount: number }) {
+function TodayTopThreeActions({ actions, dealCount, verifiedFollowUp, followUpDraft }: {
+  actions: TodayCommandAction[];
+  dealCount: number;
+  followUpDraft?: ReviewPlanHandoff;
+  verifiedFollowUp?: { accountName: string; question?: string; reasonText: string; href: string };
+}) {
   return (
     <Panel aria-label="Your moves" className="min-w-0 animate-rise px-5 py-5 sm:px-6 sm:py-[22px]" style={delay(220)}>
       <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
@@ -1574,6 +1607,22 @@ function TodayTopThreeActions({ actions, dealCount }: { actions: TodayCommandAct
           })}
         </ol>
       )}
+      {verifiedFollowUp && <section aria-label="Verified evidence follow-up" className="mt-4 space-y-1 border-t border-line-soft pt-3 text-sm">
+        <h3 className="font-semibold text-ink">Follow-up after verified evidence</h3>
+        <p className="break-words">{verifiedFollowUp.question}</p>
+        <p className="break-words text-muted">{verifiedFollowUp.reasonText}</p>
+        <div className="flex flex-wrap items-center gap-x-4">
+          {followUpDraft && <Link to={`/app/timeline?view=upcoming&date=${todayDateKey()}`}
+            state={{ reviewPlanDraft: followUpDraft }} data-quick-look-exempt="true"
+            className="inline-flex min-h-11 items-center font-semibold text-brand-blue underline">
+            Plan follow-up
+          </Link>}
+          <Link to={verifiedFollowUp.href} data-quick-look-exempt="true"
+            className="inline-flex min-h-11 items-center font-semibold text-brand-blue underline">
+            Review evidence<span className="sr-only"> for {verifiedFollowUp.accountName}</span>
+          </Link>
+        </div>
+      </section>}
     </Panel>
   );
 }

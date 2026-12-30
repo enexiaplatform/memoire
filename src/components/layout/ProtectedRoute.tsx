@@ -1,3 +1,5 @@
+import { adminRequest, type Access } from '../../enexia/admin';
+import { OrganizationAccess, usesSaml } from '../../auth/organizationAccess';
 import { Navigate, useLocation } from 'react-router-dom';
 import { Fragment, useEffect, useState } from 'react';
 import { useAuth } from '../../hooks/useAuth';
@@ -61,6 +63,9 @@ export function ProtectedRoute({ children }: ProtectedRouteProps) {
     return <Navigate to="/login" replace state={{ from: location }} />;
   }
 
+  if (session?.access_token && usesSaml(session.access_token, session.user.app_metadata?.provider)) {
+    return <ManagedSession token={session.access_token} onSignOut={signOut}>{children}</ManagedSession>;
+  }
   return <Fragment key={user?.id ?? session?.user.id}>{children}</Fragment>;
 }
 
@@ -95,4 +100,41 @@ function LoadingFallback({
       </div>
     </div>
   );
+}
+
+function ManagedSession({ token, children, onSignOut }: ProtectedRouteProps & {
+  token: string; onSignOut: () => unknown;
+}) {
+  const [checked, setChecked] = useState<{ token: string; access: Access | null; denied?: boolean }>();
+  useEffect(() => {
+    const controller = new AbortController();
+    let busy = false;
+    async function check() {
+      if (busy || document.hidden) return;
+      busy = true;
+      try {
+        const access = await adminRequest('memoire', token, { action: 'access' }, controller.signal);
+        if (!controller.signal.aborted) setChecked({ token, access });
+      } catch {
+        if (!controller.signal.aborted) setChecked({ token, access: null, denied: true });
+      } finally { busy = false; }
+    }
+    void check();
+    const timer = window.setInterval(check, 30000);
+    window.addEventListener('focus', check);
+    document.addEventListener('visibilitychange', check);
+    return () => {
+      controller.abort();
+      window.clearInterval(timer);
+      window.removeEventListener('focus', check);
+      document.removeEventListener('visibilitychange', check);
+    };
+  }, [token]);
+  if (checked?.token !== token) return <p role="status">Checking organization access…</p>;
+  if (checked.denied) return <main className="mx-auto max-w-md p-8">
+    <p role="alert">Organization access could not be verified.</p>
+    <button type="button" className="p-3" onClick={() => window.location.reload()}>Retry</button>
+    <button type="button" className="p-3" onClick={() => void onSignOut()}>Sign out</button>
+  </main>;
+  return <OrganizationAccess.Provider value={checked.access}>{children}</OrganizationAccess.Provider>;
 }

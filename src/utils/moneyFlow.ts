@@ -25,6 +25,7 @@ export type MoneyFlowThread = {
   stuck: boolean;
   stuckReason: string;
   nextAction: string;
+  source?: { kind: 'order' | 'quote'; id: string };
 };
 
 export type MoneyFlowLane = {
@@ -66,15 +67,15 @@ export function buildMoneyFlow(input: MoneyFlowInput): MoneyFlow {
   const orders = new Map(book?.orders.map(order => [order.opportunityId, order]));
   const collections = new Map(book ? buildReceivables({ orders: book.orders, records: input.receivableRecords || [], today }).orders.map(order => [order.opportunityId, order]) : []);
 
-  const quotedOpportunityIds = new Set(
-    input.quotes.map((quote) => quote.opportunityId).filter(Boolean) as string[],
-  );
+  const progressedQuotes = input.quotes.filter(quote => !quote.__deleted
+    && !['Draft', 'Rejected', 'Expired'].includes(quote.status));
+  const quotedOpportunityIds = new Set(progressedQuotes.map(quote => quote.opportunityId).filter(Boolean));
   const quotedAccountAndName = new Set(
-    input.quotes.map((quote) => `${normalize(quote.accountName)}|${normalize(quote.opportunityName || '')}`),
+    progressedQuotes.filter(quote => !quote.opportunityId)
+      .map(quote => `${normalize(quote.accountName)}|${normalize(quote.opportunityName || '')}`),
   );
 
-  const quoteThreads = input.quotes
-    .filter((quote) => !quote.__deleted && quote.status !== 'Rejected' && quote.status !== 'Expired')
+  const quoteThreads = progressedQuotes
     // Quote revisions belong to one canonical order; they cannot duplicate its cash.
     .filter((quote) => !quote.opportunityId || !orders.has(quote.opportunityId))
     .map((quote) => buildQuoteThread(quote, today))
@@ -91,7 +92,7 @@ export function buildMoneyFlow(input: MoneyFlowInput): MoneyFlow {
         amount: stage === 'Paid' ? order.amount : collection.valueUnavailable ? null : convertMoney(collection.outstandingBase, getReportingCurrency(), order.currency as SupportedCurrency),
         currency: order.currency, stage, stuck: !collection.settled && Boolean(receiptRisk || order.overdue || order.stalled),
         stuckReason: collection.settled ? '' : receiptRisk || (order.overdue ? 'Order checkpoint overdue' : order.stalled ? 'Order has not moved' : ''),
-        nextAction: defaultNextAction(stage) };
+        nextAction: defaultNextAction(stage), source: { kind: 'order', id: order.opportunityId } };
     });
 
   const opportunityThreads = input.opportunities
@@ -134,8 +135,8 @@ export function buildMoneyFlow(input: MoneyFlowInput): MoneyFlow {
 
 function buildQuoteThread(quote: QuoteRecord, today: string): MoneyFlowThread | null {
   const commercialStage = getQuoteCommercialStage(quote);
-  if (commercialStage === 'Closed') return null;
-  const stage: MoneyFlowStage = commercialStage === 'Draft' ? 'Quoted' : commercialStage;
+  if (commercialStage === 'Closed' || commercialStage === 'Draft') return null;
+  const stage: MoneyFlowStage = commercialStage;
 
   const checkpointRisk = getCommercialCheckpointRisk(quote, today);
   const quoteExpired = commercialStage === 'Quoted'
@@ -152,6 +153,7 @@ function buildQuoteThread(quote: QuoteRecord, today: string): MoneyFlowThread | 
     stuck: Boolean(stuckReason),
     stuckReason,
     nextAction: quote.nextAction || defaultNextAction(stage),
+    source: { kind: 'quote', id: quote.id },
   };
 }
 
