@@ -153,6 +153,11 @@ export async function prepareStore({ teams, organizations, issuer }) {
         + "where org_id='" + localId + "' and user_id='" + userId + "' returning 1;";
       assert.equal(sql(query), '1');
     },
+    expireReview() {
+      const { localId } = records[0];
+      assert.equal(sql("update enexia_private.policies set reviewed_at=now()-interval '91 days' "
+        + "where org_id='" + localId + "' returning 1;"), '1');
+    },
     expireAgent(index) {
       const { localId, userId } = records[index];
       const query = "update enexia_private.agent_runs set expires_at=now()-interval '1 second' "

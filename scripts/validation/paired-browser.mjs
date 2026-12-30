@@ -124,6 +124,25 @@ export async function pairedBrowser({ origin, pilot, send, north, south, failEvi
       await task(panel, traffic);
       assert.ok(await panel.evaluate(el => el.scrollWidth <= el.clientWidth));
       if (user === north && (width === 390 || !local)) {
+        await button(page, 'Enexia administration').click();
+        const admin = page.getByRole('dialog', { name: 'Enexia administration' });
+        await button(admin, 'Governance').click();
+        await button(admin, 'Pause connections').click();
+        await button(admin, 'Cancel').click();
+        await button(admin, 'Record access review').click();
+        await button(admin, 'Cancel').click();
+        const download = page.waitForEvent('download');
+        await button(admin, 'Download evidence').click();
+        const file = await download;
+        const chunks = [];
+        for await (const part of await file.createReadStream()) chunks.push(part);
+        const body = Buffer.concat(chunks).toString('utf8');
+        assert.equal(JSON.parse(body).schema, 'enexia.governance.v1');
+        assert.doesNotMatch(body, /@|members|actor|previous|scope|Pilot/);
+        await file.delete();
+        assert.ok(await admin.evaluate(el => el.scrollWidth <= el.clientWidth + 1));
+        await button(admin, 'Close').click();
+        console.log('PASS governance controls, cancellation and downloaded evidence', host, width);
         await button(page, 'Enexia apps').click();
         await page.getByRole('button', { name: /App Marketplace/ }).click();
         const market = page.getByRole('dialog', { name: 'App Marketplace' });

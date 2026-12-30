@@ -20,7 +20,7 @@ const here = new URL('../../', import.meta.url);
 const atlas = new URL('.local/enexia-atlas/', here);
 const git = (root, ...args) => execFileSync('git', args, { cwd: fileURLToPath(root), encoding: 'utf8' }).trim();
 const sha = git(atlas, 'rev-parse', 'HEAD');
-assert.equal(sha, '670d20e61927a4b02b59b3d86dd959466387b7bb', 'Update the pilot binding with the reviewed Atlas commit');
+assert.equal(sha, '3c490a19b95a82b204b9ed776451c85b65218ee2', 'Update the pilot binding with the reviewed Atlas commit');
 assert.equal(git(atlas, 'status', '--porcelain', '--untracked-files=no'), '');
 const release = checkRelease(here);
 assert.deepEqual(checkRelease(atlas), release);
@@ -368,6 +368,7 @@ try {
   assert.equal(generations, 2);
   assert.equal(afterList, undefined);
   assert.equal(failEvidence, false);
+  await verifyGovernance(north, south);
   const previousNote = await verifyEntities(north, south);
   const sync = user => user.reader.workflow({ action: 'sync' });
   const [a] = await sync(north);
@@ -590,10 +591,14 @@ async function verifyAdministration(north, south, send) {
   await expect(north.manage({ ...grant, role: 'owner' }), 400);
   await expect(north.atlasAdmin(grant));
   assert.equal((await expect(peerCommand(snapshot))).role, 'auditor');
+  const limitAI = { action: 'guard', expected: org.id, revision: 3, key: 'restrictAI', enabled: true };
+  await expect(peerCommand(limitAI), 403);
+  await expect(peerCommand({ action: 'attest', expected: org.id, revision: 3, confirmed: true, scope: 'a'.repeat(64) }), 403);
   await expect(peerCommand({ action: 'department', name: 'Unauthorized', revision: 3 }), 403);
   await expect(peerCommand(snapshot, store.adminKeys[organizations[1].id]), 403);
   await expect(north.manage({ ...grant, revision: 3, role: 'admin', connected: false }));
   assert.deepEqual((await expect(peerCommand(home))).apps, ['memoire']);
+  await expect(peerCommand({ ...limitAI, revision: 4 }), 403);
   await expect(peerCommand({ ...request, revision: 4 }), 403);
   assert.deepEqual((await expect(north.manage(home))).apps, ['memoire', 'atlas']);
   console.log('PASS individual cross-app opt-out restricts one member even with both apps enabled');
@@ -1051,4 +1056,66 @@ async function verifyAgent(north, south, report) {
   assert.equal(generations, modelCalls, 'orchestration cannot invoke the model');
   console.log('PASS agent workflow across both hosts, two organizations, expiration, capacity, cancellation and concurrent approvals');
   return approve((await read(north.agent(proposal), 'pending')).id);
+}
+
+
+async function verifyGovernance(north, south) {
+  const expected = organizations[0].id;
+  const read = async promise => {
+    const response = await promise;
+    assert.equal(response.status, 200, 'governance');
+    assert.match(response.headers.get('cache-control'), /no-store/);
+    return response.json();
+  };
+  const initial = await read(north.atlasAdmin());
+  const other = await read(south.atlasAdmin({ action: 'workspace' }));
+  const command = { expected, revision: initial.revision, action: 'guard', key: 'restrictAI', enabled: true };
+  assert.equal(initial.governance.current, false);
+  assert.equal((await north.manage({ ...command, expected: other.active })).status, 403);
+  assert.equal((await south.manage({ ...command, expected: other.active, revision: other.revision })).status, 403);
+  assert.equal((await south.atlasAdmin({ action: 'evidence', expected: other.active, revision: other.revision })).status, 403);
+  const ai = await read(north.atlasAdmin(command));
+  assert.equal(ai.governance.restrictAI, true);
+  assert.equal(ai.audit[0].operation, 'guard');
+  assert.equal((await north.manage(command)).status, 409);
+  assert.equal((await north.reader.capabilities()).copilot, 'local');
+  assert.equal((await north.reader.capabilities()).agentSpaces, undefined);
+  const rights = await read(north.atlasAdmin({ action: 'access' }));
+  assert.ok(!rights.features.includes('generation') && !rights.features.includes('agents'));
+  assert.ok(ai.features.includes('generation') && ai.features.includes('agents'));
+  const pause = { ...command, key: 'pauseConnections', revision: ai.revision };
+  const stopped = await read(north.manage(pause));
+  assert.equal(stopped.governance.pauseConnections, true);
+  assert.deepEqual((await read(north.atlasAdmin({ action: 'workspace' }))).apps, ['atlas']);
+  assert.deepEqual((await read(north.manage({ action: 'access' }))).features, []);
+  assert.equal((await north.search('pilot')).status, 403);
+  assert.equal((await north.discover('pilot')).status, 404);
+  assert.equal((await north.atlasAdmin({ action: 'launch', expected, revision: stopped.revision, target: 'memoire' })).status, 403);
+  assert.deepEqual(await read(south.atlasAdmin({ action: 'workspace' })), other);
+  assert.equal((await south.search('pilot')).status, 200);
+
+  const resume = await read(north.atlasAdmin({ ...pause, enabled: false, revision: stopped.revision }));
+  assert.equal((await north.reader.capabilities()).copilot, 'local');
+  const review = { action: 'attest', confirmed: true, expected, revision: resume.revision, scope: resume.governance.scope };
+  assert.equal((await north.atlasAdmin({ ...review, scope: '0'.repeat(64) })).status, 409);
+  const receipt = await read(north.manage(review));
+  assert.equal(receipt.governance.current, true);
+  assert.equal(receipt.audit[0].operation, 'attest');
+  const query = { action: 'evidence', expected, revision: receipt.revision };
+  const report = await read(north.atlasAdmin(query));
+  const fromMemoire = await read(north.manage(query));
+  assert.deepEqual({ ...report, issuedAt: fromMemoire.issuedAt }, fromMemoire);
+  assert.ok(report.status.current && report.audit.continuous);
+  assert.equal(report.activeRoles.owner, 1);
+  assert.doesNotMatch(JSON.stringify(report), /@|scope|members|actor|previous|Pilot/);
+  assert.ok(!JSON.stringify(report).includes(organizations[0].userId));
+  store.expireReview();
+  assert.equal((await read(north.atlasAdmin(query))).status.current, false);
+  const fresh = await read(north.atlasAdmin({ ...review, revision: receipt.revision }));
+  const restored = await read(north.atlasAdmin({ ...command, revision: fresh.revision, enabled: false }));
+  assert.equal(restored.governance.current, false);
+  assert.equal((await north.atlasAdmin(query)).status, 409);
+  assert.equal((await north.reader.capabilities()).copilot, 'groq');
+  assert.deepEqual((await north.reader.capabilities()).agentSpaces, [teams[0].pin.workspaceId]);
+  console.log('PASS tenant safeguards, AI controls, owner reviews, expiry, audit and redacted evidence across both hosts');
 }
