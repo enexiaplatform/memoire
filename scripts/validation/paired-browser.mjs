@@ -1,6 +1,7 @@
 // Only the static shell is provided here. Dispatch every application request
 // to the real pilot handlers with the credentials the browser actually sent.
 import assert from 'node:assert/strict';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
 import { build } from 'vite';
@@ -126,6 +127,17 @@ export async function pairedBrowser({ origin, pilot, send, north, south, failEvi
       if (user === north && (width === 390 || !local)) {
         await button(page, 'Enexia administration').click();
         const admin = page.getByRole('dialog', { name: 'Enexia administration' });
+        const choices = admin.getByRole('group', { name: 'Administration sections' });
+        const members = button(choices, 'Members');
+        await members.press('End');
+        assert.ok(await button(choices, 'Audit').evaluate(el => el === document.activeElement));
+        assert.equal(await members.getAttribute('aria-pressed'), 'true');
+        await page.keyboard.press('Home');
+        assert.ok(await members.evaluate(el => el === document.activeElement));
+        await admin.getByRole('searchbox').fill('unmatched directory query');
+        await admin.getByText('No matching members.').waitFor();
+        await button(admin, 'Clear find members').click();
+        assert.ok(await admin.getByRole('searchbox').evaluate(el => el === document.activeElement));
         await button(admin, 'Governance').click();
         await button(admin, 'Pause connections').click();
         await button(admin, 'Cancel').click();
@@ -144,15 +156,48 @@ export async function pairedBrowser({ origin, pilot, send, north, south, failEvi
         await button(admin, 'Close').click();
         console.log('PASS governance controls, cancellation and downloaded evidence', host, width);
         await button(page, 'Enexia apps').click();
-        await page.getByRole('button', { name: /App Marketplace/ }).click();
+        const home = page.getByRole('dialog', { name: 'Enexia Home' });
+        const openMarket = home.getByRole('button', { name: /App Marketplace/ });
+        await openMarket.waitFor();
+        const capture = async (surface, name) => {
+          assert.ok(await surface.evaluate(el => el.scrollWidth <= el.clientWidth + 1));
+          if (process.env.RUNNER_TEMP) await surface.screenshot({
+            path: join(process.env.RUNNER_TEMP, 'enexia-ui', host + '-' + width + '-' + name + '.png'),
+            animations: 'disabled',
+          });
+        };
+        assert.ok(await openMarket.evaluate(el => getComputedStyle(el).borderTopStyle === 'solid'));
+        await capture(home, 'home');
+        await openMarket.click();
         const market = page.getByRole('dialog', { name: 'App Marketplace' });
-        await market.getByRole('searchbox').fill('Helm');
+        const field = market.getByRole('searchbox');
+        await field.waitFor();
+        await capture(market, 'marketplace');
+        await page.setViewportSize({ width: 320, height: 680 });
+        assert.ok(await market.evaluate(el => el.scrollWidth <= el.clientWidth + 1));
+        assert.ok(await field.evaluate(el => el.offsetHeight >= 44));
+        assert.ok(await field.evaluate(el => {
+          const ctx = document.createElement('canvas').getContext('2d');
+          ctx.font = getComputedStyle(el).font;
+          return ctx.measureText(el.placeholder).width <= el.clientWidth;
+        }), 'Marketplace placeholder must fit at 320px');
+        await field.fill('no app matches');
+        await button(market, 'Reset filters').click();
+        assert.equal(await field.inputValue(), '');
+        await page.setViewportSize({ width, height: 850 });
+        await field.fill('Hélm');
         await market.getByRole('article').getByText('Preview', { exact: true }).waitFor();
         assert.equal(await market.getByRole('article').count(), 1);
         assert.equal(await market.getByRole('article').getByRole('button').count(), 0);
-        await market.getByRole('searchbox').fill('');
-        await button(market, local ? 'Disable Atlas' : 'Disable Memoire').click();
+        await button(market, 'Clear search apps').click();
+        assert.ok(await field.evaluate(el => el === document.activeElement));
+        const change = button(market, local ? 'Disable Atlas' : 'Disable Memoire');
+        await change.click();
+        await page.waitForFunction(() => document.activeElement?.textContent === 'Cancel');
         await button(market, 'Cancel').click();
+        await page.waitForFunction(() => document.activeElement?.textContent?.startsWith('Disable '));
+        assert.ok(await change.evaluate(el => el === document.activeElement));
+        console.log('PASS Phase 20 keyboard navigation, search, focus restoration and 320px reflow', host, width);
         assert.ok(await market.evaluate(el => el.scrollWidth <= el.clientWidth + 1));
         await button(market, '← Home').click();
         console.log('PASS marketplace search, preview and cancel', host, width);
@@ -168,7 +213,12 @@ export async function pairedBrowser({ origin, pilot, send, north, south, failEvi
         await button(dialog, 'Workspace totals').click();
         await dialog.getByText(/Totals across active/).waitFor();
         assert.equal(await dialog.getByText(/Ask Copilot/).count(), 0);
-        await button(dialog, '30d').click();
+        const period = dialog.getByRole('group', { name: 'Reporting period' });
+        await button(period, '7d').press('End');
+        assert.ok(await button(period, '90d').evaluate(el => el === document.activeElement));
+        await page.keyboard.press('ArrowLeft');
+        assert.ok(await button(period, '30d').evaluate(el => el === document.activeElement));
+        await page.keyboard.press('Enter');
         await dialog.getByRole('columnheader', { name: 'Last 30d' }).waitFor();
         await dialog.getByText(/Links added · .+\/60 days captured/).waitFor();
         assert.ok(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth + 1));
