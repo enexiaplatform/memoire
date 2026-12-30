@@ -1,3 +1,4 @@
+import { EnexiaSignIn } from './EnexiaSignIn';
 import { useState } from 'react';
 import { Link, Navigate, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { useAuth } from '../../hooks/useAuth';
@@ -69,6 +70,7 @@ export function LoginPage() {
           {/* Form */}
           <form onSubmit={handleSubmit} className="mx-auto max-w-[440px] space-y-5 rounded-panel bg-white p-6 shadow-panel sm:p-10">
             <GoogleAuthButton label="Continue with Google" redirectTo={destination} />
+            <EnexiaSignIn disabled={loading || submitting} />
 
             <div className="flex items-center gap-3">
               <div className="h-px flex-1 bg-gray-200" />

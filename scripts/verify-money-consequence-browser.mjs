@@ -19,6 +19,7 @@ try{
   page.on('pageerror',error=>browserErrors.push(error.message));
   await page.goto(`${base}/app/opportunities?opportunityId=o`);
   const panel=page.getByRole('dialog',{name:'Opportunity details'});await panel.getByRole('heading',{name:'Commercial value smoke',exact:true}).waitFor({timeout:15000});
+  await panel.locator('summary').filter({hasText:'Advanced commercial analysis'}).click();
   await panel.getByRole('button',{name:'This value depends on…'}).click();
   await panel.getByLabel('Required commercial outcome').selectOption('r');
   await panel.getByLabel('Why does this value depend on that outcome?').fill('Customer process requires QA before commercial progression.');

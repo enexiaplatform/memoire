@@ -1,5 +1,9 @@
+import { MemoireHome } from './MemoireHome';
+import { MemoireCenter } from '../../features/vault/MemoireCenter';
 import { WorkspaceSwitcher } from '../../features/workspaces/WorkspaceSwitcher';
-import { useEffect, useState } from 'react';
+import { OrganizationAccess } from '../../auth/organizationAccess';
+import { AdminConsole } from '../../enexia/AdminConsole';
+import { useContext, useEffect, useState } from 'react';
 import { useAuthContext } from '../../auth/authContext';
 import { Link, useLocation } from 'react-router-dom';
 import { BrandWordmark } from '../brand/BrandWordmark';
@@ -12,7 +16,8 @@ import { useWorkspaceSyncStatus } from '../../services/workspaceSyncStatus';
 import { useTopBarShell } from './topBarContext';
 
 export function TopNav({ onOpenMenu }: { onOpenMenu: () => void }) {
-  const { loading, isAuthenticated } = useAuthContext();
+  const { loading, isAuthenticated, session } = useAuthContext();
+  const access = useContext(OrganizationAccess);
   const demoActive = useDemoWorkspaceMode();
   const syncStatus = useWorkspaceSyncStatus();
   const [searchOpen, setSearchOpen] = useState(false);
@@ -41,7 +46,9 @@ export function TopNav({ onOpenMenu }: { onOpenMenu: () => void }) {
           top-left menu button was a desktop rail wearing a phone's clothes, and
           it left the app with no visible identity on mobile at all. The button
           survives for tablet widths between the bar and the pinned rail. */}
-      <Link to="/app/today" className="shrink-0 lg:hidden" aria-label="Memoire home">
+      {!demoActive && access && session
+        ? <div className="shrink-0 rounded-lg bg-rail md:hidden"><MemoireHome /></div> : null}
+      <Link to="/app/today" className={access && !demoActive ? "hidden shrink-0 md:inline lg:hidden" : "shrink-0 lg:hidden"} aria-label="Memoire home">
         <BrandWordmark className="text-lg" />
       </Link>
       <button
@@ -105,6 +112,9 @@ export function TopNav({ onOpenMenu }: { onOpenMenu: () => void }) {
           * aside for it. An unhealthy one never does: "your records are not
           * reaching the cloud" outranks anything a page has to say.
           */}
+        {!demoActive && session && access && access.role !== 'member' &&
+          <AdminConsole host="memoire" token={session.access_token} key={access.role} />}
+        <MemoireCenter />
         <WorkspaceSwitcher />
         <DataModePill
           compact

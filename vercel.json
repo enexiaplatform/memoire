@@ -1,4 +1,5 @@
 {
+  "git": {"deploymentEnabled": {"codex/workspace-selector-contract":false,"codex/plan-journal-recovery":false,"codex/enexia-staging-foundation":false,"codex/pr01-staging-reliability":false,"codex/pr01-staging-protection-preflight":false,"codex/agent-authorization-foundation":false,"codex/advisory-action-receipt":false,"codex/trusted-advisory-history":false,"codex/agent-action-contract":false,"codex/sdk-lint-repeatability":false,"codex/memoire-integration-verification":false,"codex/memoire-development":false,"codex/memoire-user-audit":false,"codex/memoire-beta":false,"codex/memoire-seller-loop":false,"codex/memoire-follow-through":false,"codex/enexia-modular-shell-v1":false,"codex/enexia-identity-sso-v2":false,"codex/enexia-shared-contracts-v3":false,"codex/enexia-workflows-v4":false,"codex/enexia-paired-validation":false,"codex/enexia-activity-center-v5":false,"codex/enexia-unified-search-v6":false,"codex/enexia-administration-v7":false,"codex/enexia-workspace-v8":false,"codex/enexia-entity-linking-v9":false,"codex/enexia-insights-v10":false,"codex/enexia-integration-hardening-v11":false,"codex/enexia-copilot-v12":false,"codex/enexia-agents-v13":false,"codex/enexia-analytics-v14":false,"codex/enexia-consolidation-v18":false}},
   "trailingSlash": false,
   "headers": [
     {
@@ -32,6 +33,14 @@
           "key": "Content-Security-Policy",
           "value": "default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client; style-src 'self' 'unsafe-inline' https://accounts.google.com/gsi/style; font-src 'self' data:; img-src 'self' data: blob:; connect-src 'self' https://*.supabase.co wss://*.supabase.co https://accounts.google.com/gsi/; frame-src https://accounts.google.com/gsi/; frame-ancestors 'none'; base-uri 'self'; form-action 'self'; object-src 'none'; worker-src 'self' blob:; manifest-src 'self'; upgrade-insecure-requests"
         }
+      ]
+    },
+    {
+      "source": "/enexia/callback",
+      "headers": [
+        { "key": "Cache-Control", "value": "private, no-store" },
+        { "key": "Referrer-Policy", "value": "no-referrer" },
+        { "key": "X-Robots-Tag", "value": "noindex, nofollow" }
       ]
     },
     {

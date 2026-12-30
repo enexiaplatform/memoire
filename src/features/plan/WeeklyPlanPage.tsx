@@ -2,10 +2,11 @@ import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'rea
 import type { ReactNode } from 'react';
 import { Link } from 'react-router-dom';
 import { CalendarDays, ChevronLeft, ChevronRight, Loader2, Pencil, Plus, RotateCcw, X } from 'lucide-react';
+import { dataOwnerForLogin } from '../../services/activeWorkspaceScope';
 import { useAuthContext } from '../../auth/authContext';
 import { DataModePill } from '../../components/common/DataModePill';
 import { hasLocalSampleData } from '../../utils/dataMode';
-import { isSupabaseConfigured } from '../../lib/demoMode';
+import { isDemoWorkspaceActive, isSupabaseConfigured } from '../../lib/demoMode';
 import {
   canUseSalesActivityCloudStore,
   saveSalesActivity,
@@ -56,10 +57,14 @@ import {
   type PlanRecord,
 } from '../../utils/weeklyPlan';
 import {
+  createReviewPlanItem,
   deletePlanItem,
   loadPlanItemsForWorkspace,
   savePlanItem,
 } from '../../services/planItemStore';
+import { ReviewPlanDraftPanel } from './ReviewPlanDraftPanel';
+import { PlanQuoteMessage } from '../quotes/QuoteMessageEditor';
+import { reviewPlanStatus, type ReviewPlanHandoff } from '../../utils/reviewPlanDraft';
 import {
   applyPersonalPlanEdit,
   buildCaptureEditChanges,
@@ -82,17 +87,19 @@ import { SubjectChip } from '../../components/common/SubjectChip';
 import { getWeeklyCommitmentForWeek, loadWeeklyCommitmentsForWorkspace } from '../../services/weeklyCommitmentStore';
 import { getCurrentPipelineReviewWeekId } from '../../utils/pipelineReviewHabit';
 import type { WeeklyCommitmentSnapshot } from '../../utils/weeklyCommitment';
+import { confirmExistingPlanActivity, PLAN_COMPLETION_CHANGED } from '../../services/planCompletionClient';
+import { guardLocalWorkspaceScope, WorkspaceScopeChangedError } from '../../services/localWorkspaceOwner';
 import { trackProductEvent } from '../../utils/productAnalytics';
 import {
   buildPlanCompletionActivity,
   findPlanCompletionActivity,
   planCompletionActivityId,
-  planCompletionActivityOptions,
   planCompletionLogMessage,
   planCompletionActivityDate,
   planItemAccountName,
   planItemOpportunity,
 } from '../../utils/planCompletionLog';
+import { planCaptureContext, planCaptureDateProblem, planCaptureOptions, resolvePlanCapture } from '../../utils/planActivityCapture';
 import { planItemDoneRecord } from '../../utils/capturePlanReconciliation';
 import {
   RecordPlanActivityDrawer,
@@ -106,6 +113,7 @@ import {
 } from '../../services/stakeholderStore';
 import {
   ACTIVITY_CHANNELS,
+  isOutOfOfficeChannel,
   type ActivityChannel,
 } from '../../utils/activityChannel';
 import { SkeletonCard, SkeletonScreen } from '../../components/common/Skeleton';
@@ -150,6 +158,7 @@ export function WeeklyPlanPage({
   onHeadingChange,
   focusRequest = null,
   beforeBoard = null,
+  reviewPlanDraft,
 }: {
   embedded?: boolean;
   /**
@@ -171,13 +180,18 @@ export function WeeklyPlanPage({
    * into view. The sequence number is what lets the same day be asked for
    * twice - see the comment where it is raised.
    */
-  focusRequest?: { date: string; seq: number } | null;
+  focusRequest?: { date: string; seq: number; itemId?: string; scope?: string } | null;
+  reviewPlanDraft?: ReviewPlanHandoff;
 } = {}) {
-  const { user, loading: authLoading, isAuthenticated } = useAuthContext();
+  const { user, session, loading: authLoading, isAuthenticated } = useAuthContext();
   // The same recommendations Today and Pipeline Defense show. The plan reads
   // them rather than recomputing, so a risk cannot say one thing on one page
   // and something else on another.
-  const { recommendations } = useCommercialThreads();
+  const commercialThreads = useCommercialThreads(Boolean(reviewPlanDraft));
+  const { recommendations } = commercialThreads;
+  const wrongFocusScope = Boolean(focusRequest?.scope && focusRequest.scope !== commercialThreads.attentionScope);
+  const focusedItemId = wrongFocusScope ? undefined : focusRequest?.itemId;
+  const lastFocusedRequest = useRef<number | null>(null);
   const promiseLedger = useCommitmentLedger();
   const [showBacklog, setShowBacklog] = useState(false);
   const [dayLimits, setDayLimits] = useState<Record<string, number>>({});
@@ -189,6 +203,9 @@ export function WeeklyPlanPage({
   const [quotes, setQuotes] = useState<QuoteRecord[]>([]);
   const [expenses, setExpenses] = useState<ExpenseRecord[]>([]);
   const [records, setRecords] = useState<PlanRecord[]>([]);
+  const focusedRecord = focusedItemId ? records.find(record =>
+    record.id === focusedItemId && !record.__deleted && !record.dismissed) : undefined;
+  const focusedDate = focusedRecord?.date ?? focusRequest?.date;
   const [supplierCommitments, setSupplierCommitments] = useState<SupplierCommitmentRecord[]>([]);
   const [commitment, setCommitment] = useState<WeeklyCommitmentSnapshot | null>(null);
   const [loading, setLoading] = useState(true);
@@ -206,9 +223,13 @@ export function WeeklyPlanPage({
    * marking it done: the line is done when what happened, and who it was with,
    * has been written to Activity.
    */
-  const [recordingItem, setRecordingItem] = useState<PlanItem | null>(null);
+  const [recording, setRecording] = useState<{ item: PlanItem; scope: string; version?: string } | null>(null);
+  const recordingItem = recording?.scope === commercialThreads.attentionScope ? recording.item : null;
+  const [recordDate, setRecordDate] = useState('');
+  const [linkingActivityId, setLinkingActivityId] = useState('');
   const [recordSaving, setRecordSaving] = useState(false);
   const recordSaveInFlight = useRef(false);
+  const pendingCompletionId = useRef<string | null>(null);
   const [recordError, setRecordError] = useState('');
   const [dragItem, setDragItem] = useState<PlanItem | null>(null);
   const [dragOverDate, setDragOverDate] = useState('');
@@ -308,6 +329,15 @@ export function WeeklyPlanPage({
     brands: knownBrands,
   }), [activities, anchorDate, knownBrands, obligations, opportunities, periodType, records]);
 
+  useEffect(() => {
+    if (loading || !focusedItemId || !focusRequest || lastFocusedRequest.current === focusRequest.seq) return;
+    const row = document.getElementById('focused-plan-item');
+    if (!row) return;
+    lastFocusedRequest.current = focusRequest.seq;
+    row.focus();
+    row.scrollIntoView({ block: 'nearest' });
+  }, [board, focusedItemId, focusRequest, loading]);
+
   /**
    * Tells the surface above which days are on screen.
    *
@@ -345,9 +375,11 @@ export function WeeklyPlanPage({
   // Asked for from outside - a promise listed above the board because its day
   // is not on screen. Paging to it is what makes that row's one action true.
   useEffect(() => {
-    if (!focusRequest?.date) return;
-    setAnchorDate(planDateKeyToDate(focusRequest.date));
-  }, [focusRequest]);
+    if (!focusedDate || wrongFocusScope) return;
+    const focusDate = planDateKeyToDate(focusedDate);
+    setAnchorDate(focusDate);
+    if (focusDate.getDay() === 0 || focusDate.getDay() === 6) setShowWeekend(true);
+  }, [focusedDate, focusRequest, wrongFocusScope]);
 
   // Every account name the workspace already knows, so a typed plan item can
   // link to the entity it belongs to instead of living as loose text.
@@ -416,14 +448,33 @@ export function WeeklyPlanPage({
   const capturedCount = useMemo(() => displayedBoard.days.reduce((total, day) => (
     total + day.items.filter((item) => item.done && completionFor(item)).length
   ), 0), [completionFor, displayedBoard]);
-  const recordedActivity = recordingItem ? completionFor(recordingItem) : undefined;
+  const recordingRecord = recordingItem ? completionRecords.get(recordingItem.derivedKey || recordingItem.id) : undefined;
+  const captureContext = recordingItem && planCaptureContext(recordingItem, recordingRecord, quotes, opportunities, sampleDataActive);
+  const expectedActivityId = recordingRecord?.completionActivityId || linkingActivityId;
+  const recordedActivity = expectedActivityId ? activities.find(activity => activity.id === expectedActivityId)
+    : recordingItem ? completionFor(recordingItem) : undefined;
+  const recordBlocked = recordingRecord?.updatedAt !== recording?.version
+    ? 'The plan changed while you were recording. Reopen it to review the latest entry.'
+    : expectedActivityId && !recordedActivity
+      ? 'The linked Activity is unavailable. Refresh the plan before trying again.'
+      : captureContext?.error;
   const captureOptions = useMemo(() => recordingItem && !recordedActivity
-    ? planCompletionActivityOptions(recordingItem, activities, opportunities, todayDateKey()) : [],
-  [activities, opportunities, recordedActivity, recordingItem]);
+    ? planCaptureOptions(recordingItem, activities, opportunities, recordDate, todayDateKey(), sampleDataActive, captureContext?.quote) : [],
+  [activities, opportunities, recordedActivity, recordingItem, recordDate, sampleDataActive, captureContext?.quote]);
+
+  const setRecordingItem = useCallback((item: PlanItem, record = completionRecords.get(item.derivedKey || item.id)) => {
+    pendingCompletionId.current = null;
+    setLinkingActivityId('');
+    setRecording({ item, scope: commercialThreads.attentionScope, version: record?.updatedAt });
+    setRecordDate(planCompletionActivityDate(item, todayDateKey()));
+    setRecordError('');
+  }, [commercialThreads.attentionScope, completionRecords]);
 
   const closeRecord = useCallback(() => {
     if (recordSaveInFlight.current) return;
-    setRecordingItem(null);
+    pendingCompletionId.current = null;
+    setRecording(null);
+    setLinkingActivityId('');
     setRecordSaving(false);
     setRecordError('');
   }, []);
@@ -445,7 +496,6 @@ export function WeeklyPlanPage({
      */
     if (!item.done) {
       setRecordingItem(item);
-      setRecordError('');
       return;
     }
     const record = createPlanItemToggleRecord(item, false, records, {
@@ -457,98 +507,161 @@ export function WeeklyPlanPage({
     if (completionFor(item)) {
       setBoardMessage(`"${item.label}" is open again. The activity recorded for it stays on Activity - delete it there if it did not happen.`);
     }
-  }, [completionFor, records, sampleDataActive]);
+  }, [completionFor, records, sampleDataActive, setRecordingItem]);
+
+  useEffect(() => {
+    const onCompletion = (event: Event) => {
+      const outcome = (event as CustomEvent).detail;
+      if (outcome?.status === 'confirmed') {
+        const record = outcome.record as PlanRecord;
+        setRecords(current => [record, ...current.filter(row => row.id !== record.id)]);
+        if (pendingCompletionId.current === record.id && !recordSaveInFlight.current) {
+          closeRecord();
+          setBoardMessage('Task done. Linked to the existing Activity entry.');
+        }
+      } else if (outcome?.status === 'conflict') {
+        void loadPlanItemsForWorkspace(dataUserId, sampleDataActive).then(setRecords).catch(() => {});
+      }
+    };
+    window.addEventListener(PLAN_COMPLETION_CHANGED, onCompletion);
+    return () => window.removeEventListener(PLAN_COMPLETION_CHANGED, onCompletion);
+  }, [closeRecord, dataUserId, sampleDataActive]);
 
   const recordCompletion = useCallback(async (values: RecordPlanActivityValues) => {
     const item = recordingItem;
-    if (!item || recordSaveInFlight.current) return;
+    if (!item || recordBlocked || recordSaveInFlight.current) return;
     const workspaceTag = { source: sampleDataActive ? 'demo' as const : 'user' as const, isSample: sampleDataActive };
-    const existingActivity = completionFor(item)
-      || captureOptions.find((activity) => activity.id === values.existingActivityId);
     const completion = planItemDoneRecord(item, records, workspaceTag);
-    if (!completion) { setRecordError('This plan item could not be found. Reopen it and try again.'); return; }
-    if (existingActivity) {
-      try {
-        setRecords(savePlanItem({ ...completion, doneAt: item.doneAt || completion.doneAt, completionActivityId: existingActivity.id }));
-        if (!item.done) trackProductEvent('commitment_completed');
-        const fulfilled = values.fulfillmentCommitmentId
-          ? promiseLedger.complete(values.fulfillmentCommitmentId, `${values.note.trim() || existingActivity.summary} (activity ${existingActivity.id})`) : false;
-        setBoardMessage(fulfilled
-          ? 'Task done. The existing Activity entry also records evidence for the selected promise.'
-          : 'Task done. Linked to the existing Activity entry.');
-        closeRecord();
-      } catch {
-        setRecordError('Could not link the Activity entry. Try again.');
-      }
+    if (!completion || completion.__deleted || completion.dismissed) {
+      setRecordError('This plan item could not be found. Reopen it and try again.');
       return;
     }
-    // The day the item sat on, or today when it was finished ahead of its day.
-    const activityDate = planCompletionActivityDate(item, todayDateKey());
-    const log = buildPlanCompletionActivity({
-      item,
-      note: values.note,
-      person: values.person,
-      opportunities,
-      activityDate,
-      channel: values.channel,
-    });
-    if (!log) { setRecordError('Write what happened, and who it was with, before saving.'); return; }
+    const choice = resolvePlanCapture(values.existingActivityId, recordedActivity, captureOptions, expectedActivityId);
+    if (choice.error) { setRecordError(choice.error); return; }
+    const existing = choice.activity;
+    const activityDate = existing?.activityDate || recordDate;
+    const quote = captureContext?.quote;
+    if (quote && (existing
+      ? !planCaptureOptions(item, [existing], opportunities, activityDate, todayDateKey(), sampleDataActive, quote).length
+      : isOutOfOfficeChannel(values.channel))) {
+      setRecordError('Choose a recorded activity for this quote’s deal.');
+      return;
+    }
+    const invalidDate = planCaptureDateProblem(activityDate, todayDateKey());
+    if (invalidDate) { setRecordError(invalidDate); return; }
 
+    let result: { record: SalesActivityRecord; warning?: string } | undefined = existing && { record: existing };
     recordSaveInFlight.current = true;
     setRecordSaving(true);
     setRecordError('');
     try {
-      const accountName = planItemAccountName(item, opportunities);
-      const personName = log.activity.stakeholderName || '';
-      // The link to a stakeholder is real, not a name in a sentence: somebody
-      // new is filed under the customer, and somebody already on record has
-      // their last interaction moved to this day when it is newer.
-      const existing = personName ? stakeholders.find((person) => (
-        normalizeEntityName(person.name) === normalizeEntityName(personName)
-        && accountKey(person.accountName) === accountKey(accountName)
-      )) : undefined;
-      if (personName && values.personIsNew && !existing) {
-        const deal = planItemOpportunity(item, opportunities);
-        const created = await createStakeholder({
-          ...emptyStakeholderInput,
-          accountName,
-          opportunityId: deal?.id || '',
-          opportunityName: deal?.opportunityName || '',
-          name: personName,
-          roleTitle: values.person?.roleTitle || '',
-          relationshipStrength: 'Developing',
-          notes: `Added when recording "${item.label}" on the plan.`,
-          tags: ['from-plan'],
-          lastInteractionDate: activityDate,
-        }, dataUserId, workspaceTag);
-        setStakeholders((current) => [created.stakeholder, ...current]);
-      } else if (existing && isMoreRecentBusinessDate(activityDate, existing.lastInteractionDate)) {
-        const updated = await updateStakeholder(existing, { ...stakeholderToFormInput(existing), lastInteractionDate: activityDate }, dataUserId);
-        setStakeholders((current) => current.map((person) => (person.id === existing.id ? updated.stakeholder : person)));
+      const assertCurrent = guardLocalWorkspaceScope(dataUserId);
+      let message = 'Task done. Linked to the existing Activity entry.';
+      if (!result) {
+        const log = buildPlanCompletionActivity({
+          item, note: values.note, person: values.person, opportunities, activityDate, channel: values.channel,
+        });
+        if (!log) { setRecordError('Write what happened, and who it was with, before saving.'); return; }
+
+        // Persist the fact first. A retry after this point only has to confirm its link.
+        const activityId = await planCompletionActivityId(dataUserId || workspaceTag.source, completion.id);
+        assertCurrent();
+        result = await saveSalesActivity(log.activity, dataUserId, {
+          source: workspaceTag.source, isSample: sampleDataActive,
+        }, log.link, activityId);
+        assertCurrent();
+        const activity = result.record;
+        setActivities(current => [activity, ...current.filter(row => row.id !== activity.id)]);
+        setLinkingActivityId(activity.id);
+        // A concurrent device may have written a different result under the same stable ID.
+        if (activity.summary !== log.activity.summary || activity.activityDate !== activityDate
+          || (activity.stakeholderName || '') !== (log.activity.stakeholderName || '')
+          || (activity.linkedOpportunityId || '') !== (log.link?.linkedOpportunityId || '')) {
+          setRecordError('An Activity already exists for this item. Review the saved entry before linking it.');
+          return;
+        }
+        message = result.warning || planCompletionLogMessage(log.accountName, log.activity.activityChannel, activity.stakeholderName);
+        try {
+          const accountName = log.accountName;
+          const personName = activity.stakeholderName || '';
+          const existing = personName ? stakeholders.find((person) => (
+            normalizeEntityName(person.name) === normalizeEntityName(personName)
+            && accountKey(person.accountName) === accountKey(accountName)
+          )) : undefined;
+          if (personName && values.personIsNew && !existing) {
+            const deal = planItemOpportunity(item, opportunities);
+            const created = await createStakeholder({
+              ...emptyStakeholderInput,
+              accountName,
+              opportunityId: deal?.id || '',
+              opportunityName: deal?.opportunityName || '',
+              name: personName,
+              roleTitle: values.person?.roleTitle || '',
+              relationshipStrength: 'Developing',
+              notes: `Added when recording "${item.label}" on the plan.`,
+              tags: ['from-plan'],
+              lastInteractionDate: activityDate,
+            }, dataUserId, workspaceTag);
+            assertCurrent();
+            setStakeholders((current) => [created.stakeholder, ...current.filter(person => person.id !== created.stakeholder.id)]);
+          } else if (existing && isMoreRecentBusinessDate(activityDate, existing.lastInteractionDate)) {
+            const updated = await updateStakeholder(existing, { ...stakeholderToFormInput(existing), lastInteractionDate: activityDate }, dataUserId);
+            assertCurrent();
+            setStakeholders((current) => current.map((person) => (person.id === existing.id ? updated.stakeholder : person)));
+          }
+        } catch {
+          assertCurrent();
+          message += ' The contact record could not be updated. Check it separately.';
+        }
       }
 
-      const result = await saveSalesActivity(log.activity, dataUserId, {
-        source: workspaceTag.source,
-        isSample: sampleDataActive,
-      }, log.link, await planCompletionActivityId(dataUserId || workspaceTag.source, completion.id));
-      setActivities((current) => [result.record, ...current.filter((activity) => activity.id !== result.record.id)]);
-      setRecords(savePlanItem({ ...completion, doneAt: item.doneAt || completion.doneAt, completionActivityId: result.record.id }));
-      if (!item.done) trackProductEvent('commitment_completed');
-      // Step 3 of the demo path: the promise was kept and the conversation
-      // behind it is on the record. Nothing happens outside the sandbox.
-      if (sampleDataActive) markDemoJourneyStepComplete('record-the-week', 'Recorded a finished promise on the plan');
-      const fulfilled = values.fulfillmentCommitmentId
-        ? promiseLedger.complete(values.fulfillmentCommitmentId, `${values.note.trim()} (activity ${result.record.id})`) : false;
-      setBoardMessage(result.warning || `${planCompletionLogMessage(log.accountName, log.activity.activityChannel, personName)} ${fulfilled ? 'Selected commercial promise marked kept with this evidence.' : 'Task done. Commercial promises remain open until their outcome is confirmed.'}`);
+      // Newly captured work and reused entries both require the same workspace receipt.
+      const activity = result.record;
+      let applyPromise = true;
+      if (dataUserId && !sampleDataActive) {
+        setLinkingActivityId(activity.id);
+        const confirmation = await confirmExistingPlanActivity(dataUserId, item, completion, activity.id, recordingRecord);
+        assertCurrent();
+        if (confirmation.status === 'conflict') {
+          setRecordError('Activity saved. The link could not be confirmed. Review the refreshed Plan item.');
+          return;
+        }
+        if (confirmation.status === 'pending') {
+          pendingCompletionId.current = completion.id;
+          setRecordError(values.fulfillmentCommitmentId
+            ? 'Completion is pending. Review the selected promise separately once the Activity link is confirmed.'
+            : 'Completion saved on this device, waiting for workspace confirmation.');
+          return;
+        }
+        applyPromise = confirmation.transitioned;
+      } else {
+        setRecords(savePlanItem({ ...completion, doneAt: item.doneAt || completion.doneAt, completionActivityId: result.record.id }));
+        if (!item.done) trackProductEvent('commitment_completed');
+        if (sampleDataActive) markDemoJourneyStepComplete('record-the-week', 'Recorded a finished promise on the plan');
+      }
+
+      if (values.fulfillmentCommitmentId) {
+        try {
+          const evidence = (activity.summary || activity.rawNote) + ' (activity ' + activity.id + ')';
+          const fulfilled = applyPromise && promiseLedger.complete(values.fulfillmentCommitmentId, evidence);
+          message += fulfilled ? ' The selected promise was marked kept.' : ' Review the selected promise separately.';
+        } catch {
+          message += ' The promise update could not be confirmed. Review it separately.';
+        }
+      }
+      setBoardMessage(message);
       recordSaveInFlight.current = false;
       closeRecord();
-    } catch {
-      setRecordSaving(false);
-      setRecordError('Could not save it. What you wrote is still here - try again.');
+    } catch (error) {
+      if (!(error instanceof WorkspaceScopeChangedError)) setRecordError(result
+        ? 'Activity saved. Try linking it again to finish the task.'
+        : 'Could not save it. What you wrote is still here - try again.');
     } finally {
       recordSaveInFlight.current = false;
+      setRecordSaving(false);
     }
-  }, [captureOptions, closeRecord, completionFor, dataUserId, opportunities, promiseLedger, recordingItem, records, sampleDataActive, stakeholders]);
+  }, [captureContext?.quote, captureOptions, closeRecord, dataUserId, expectedActivityId, opportunities, promiseLedger,
+    recordBlocked, recordDate, recordedActivity, recordingItem, recordingRecord, records, sampleDataActive, stakeholders]);
 
   /**
    * Rewrites the completion stub for a derived item whose date is changing, so
@@ -803,13 +916,13 @@ export function WeeklyPlanPage({
       const added = buildPlanBoard({
         periodType, anchorDate, opportunities, obligations, activities, records: nextRecords, brands: knownBrands,
       }).days.find((day) => day.date === date)?.items.find((item) => item.id === record.id);
-      if (added) { setRecordingItem(added); setRecordError(''); }
+      if (added) setRecordingItem(added, record);
     }
     setDraft('');
     setDraftLink(null);
     setDraftChannel('');
     trackProductEvent('commitment_created');
-  }, [activities, anchorDate, draft, draftChannel, draftLink, knownBrands, obligations, opportunities, periodType, sampleDataActive]);
+  }, [activities, anchorDate, draft, draftChannel, draftLink, knownBrands, obligations, opportunities, periodType, sampleDataActive, setRecordingItem]);
 
   const importPastedWeek = useCallback((lines: { date: string; tag: string; label: string }[]) => {
     let nextRecords = records;
@@ -944,6 +1057,7 @@ export function WeeklyPlanPage({
     ? displayedBoard.days.filter((day) => !day.isWeekend || day.items.length > 0)
     : displayedBoard.days;
   const today = todayDateKey();
+  const reviewPlanRecords = new Map(records.filter(record => record.reviewProposal).map(record => [record.id, record]));
 
   return (
     /* The anchor the commitment panel above scrolls to. Its "On your Plan"
@@ -951,6 +1065,30 @@ export function WeeklyPlanPage({
        on - so the one route from a promise to the place it can be ticked was a
        link that did nothing. */
     <div id={PLAN_BOARD_ANCHOR_ID} className={embedded ? 'flex flex-col gap-4' : 'mx-auto flex max-w-[1600px] flex-col gap-4 px-4 py-6 sm:px-6'}>
+      {wrongFocusScope && <p role="alert" className="text-sm text-muted">This Plan link belongs to another workspace.</p>}
+      {reviewPlanDraft && (
+        <ReviewPlanDraftPanel key={JSON.stringify([reviewPlanDraft.scope, reviewPlanDraft.proposalId])}
+          origin={reviewPlanDraft} date={focusRequest?.date || today} scope={commercialThreads.attentionScope}
+          ownerId={authLoading ? undefined : session
+            ? (isAuthenticated && dataOwnerForLogin(session.user.id) === user?.id ? dataUserId : undefined)
+            : isDemoWorkspaceActive() ? null : undefined}
+          sampleWorkspace={sampleDataActive} workspaceName={commercialThreads.workspaceName}
+          proposal={commercialThreads.rankedRecommendations.find(item => item.id === reviewPlanDraft.proposalId)}
+          workspace={commercialThreads.workspace} commitments={commercialThreads.commitments} threads={commercialThreads.threads}
+          sources={commercialThreads.attentionSources} loading={commercialThreads.attentionLoading}
+          unavailable={commercialThreads.attentionUnavailable || Boolean(commercialThreads.attentionError)}
+          records={commercialThreads.planItems} retry={commercialThreads.retryAttention}
+          onSave={async (ownerId, record, guard) => {
+            const next = ownerId === null
+              ? (!session && isDemoWorkspaceActive() ? savePlanItem(record, { syncCloud: false }) : null)
+              : await createReviewPlanItem(ownerId, record, guard);
+            if (next === 'changed') return 'changed';
+            if (!next) return false;
+            setRecords(next);
+            trackProductEvent('commitment_created');
+            return true;
+          }} />
+      )}
       {/* The week's ranked moves, then what is already promised, then the days.
           The importers stay below the board.
 
@@ -1118,7 +1256,11 @@ export function WeeklyPlanPage({
           ? 'grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5'
           : 'grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 xl:grid-cols-7'
       }`}>
-        {visibleDays.map((day, dayIndex) => (
+        {visibleDays.map((day, dayIndex) => {
+          const dayItems = day.items.filter(item => showBacklog || !item.carriedFrom);
+          const focusIndex = dayItems.findIndex(item => item.id === focusedItemId && !item.carriedFrom);
+          const itemLimit = Math.max(dayLimits[day.date] || 12, focusIndex + 1);
+          return (
           <section
             key={day.date}
             aria-label={`${day.weekdayLabel} ${day.dayLabel}${day.isToday ? ', today' : ''}`}
@@ -1135,7 +1277,7 @@ export function WeeklyPlanPage({
               setDragItem(null);
             }}
             style={periodType === 'week' ? delay(100 + dayIndex * 40) : undefined}
-            className={`flex min-w-0 flex-col overflow-hidden rounded-tile bg-white ${periodType === 'week' ? 'animate-rise' : ''} ${
+            className={`flex min-w-0 flex-col overflow-hidden rounded-tile bg-white sm:has-[details[open]]:col-span-2 xl:has-[details[open]]:col-span-3 ${periodType === 'week' ? 'animate-rise' : ''} ${
               day.isToday ? 'shadow-today outline outline-2 -outline-offset-2 outline-brand-blue' : 'shadow-panel'
             } ${
               dragItem && dragOverDate === day.date && dragItem.date !== day.date ? 'ring-2 ring-brand-blue/40' : ''
@@ -1152,7 +1294,8 @@ export function WeeklyPlanPage({
             </header>
 
             <div className="flex flex-1 flex-col gap-2 p-[11px]">
-              {day.items.filter(item => showBacklog || !item.carriedFrom).slice(0, dayLimits[day.date] || 12).map((item) => {
+              {dayItems.slice(0, itemLimit).map((item) => {
+                const focused = item.id === focusedItemId && !item.carriedFrom;
                 const editable = item.kind !== 'obligation';
                 const isEditing = editingId === item.id;
                 const state = item.done ? 'done' : item.overdue ? 'late' : 'open';
@@ -1164,9 +1307,12 @@ export function WeeklyPlanPage({
                 // A finished line says whether it reached Activity, and with
                 // whom - the record is the point of finishing it.
                 const recorded = item.done ? completionFor(item) : undefined;
+                const reviewRecord = reviewPlanRecords.get(item.id);
+                const status = reviewRecord && reviewPlanStatus(reviewRecord, recorded?.id);
                 const meta = [
                   item.channel,
-                  state === 'done'
+                  status ? { planned: 'Planned from Review', reported_done: 'Reported done', verified_done: 'Done · Activity link confirmed' }[status]
+                    : state === 'done'
                     ? (recorded ? `done${recorded.stakeholderName ? ` · with ${recorded.stakeholderName}` : ' · recorded'}` : 'done · not recorded')
                     : state === 'late'
                       /* A carried promise says the day it was actually owed.
@@ -1179,6 +1325,8 @@ export function WeeklyPlanPage({
                 return (
                 <Fragment key={item.id}>
                 <div
+                  id={focused ? 'focused-plan-item' : undefined}
+                  tabIndex={focused ? -1 : undefined}
                   // Obligations can be picked up even though they will not
                   // move. Refusing the drag outright taught the operator
                   // nothing - the item simply did not respond - whereas
@@ -1191,7 +1339,7 @@ export function WeeklyPlanPage({
                     setDragItem(item);
                   }}
                   onDragEnd={() => { setDragItem(null); setDragOverDate(''); }}
-                  className={`group flex items-start gap-2 rounded-[11px] px-[11px] py-[10px] transition-transform ${chip.ground} ${
+                  className={`group flex items-start gap-2 rounded-[11px] px-[11px] py-[10px] transition-transform ${chip.ground} ${focused ? 'flex-wrap ring-2 ring-brand-blue' : ''} ${
                     editable && !isEditing ? 'cursor-grab active:cursor-grabbing' : ''
                   } ${dragItem?.id === item.id ? 'opacity-40' : ''}`}
                 >
@@ -1279,15 +1427,27 @@ export function WeeklyPlanPage({
                     {!isEditing && meta && (
                       <p className={`mt-1 text-[10px] font-bold uppercase tracking-[0.06em] ${chip.meta}`}>{meta}</p>
                     )}
+                    {!isEditing && reviewRecord && !item.done && (
+                      <button type="button" onClick={() => setRecordingItem(item)}
+                        className="mt-1.5 min-h-6 text-[11px] font-bold text-brand-blue-dark underline-offset-2 hover:underline">
+                        Record follow-up
+                      </button>
+                    )}
                     {/* Done before recording was part of finishing - or ticked
                         on another device - so the record can still be written. */}
                     {!isEditing && item.done && !recorded && (
                       <button
                         type="button"
-                        onClick={() => { setRecordingItem(item); setRecordError(''); }}
+                        onClick={() => setRecordingItem(item)}
                         className="mt-1 text-[11px] font-bold text-brand-blue-dark underline-offset-2 hover:underline"
                       >
                         Capture activity
+                      </button>
+                    )}
+                    {!isEditing && recorded && status === 'reported_done' && dataUserId && (
+                      <button type="button" onClick={() => setRecordingItem(item)}
+                        className="mt-1 text-[11px] font-bold text-brand-blue-dark underline-offset-2 hover:underline">
+                        Confirm link
                       </button>
                     )}
                     {!isEditing && recorded && (
@@ -1326,12 +1486,18 @@ export function WeeklyPlanPage({
                       <X className="h-3 w-3" />
                     </button>
                   )}
+                  {focused && !isEditing && reviewRecord && !item.done && (
+                    <div className="min-w-0 basis-full empty:hidden" draggable={false} onDragStart={event => event.stopPropagation()}>
+                      <PlanQuoteMessage plan={reviewRecord} scope={commercialThreads.attentionScope}
+                        workspace={commercialThreads.workspace} sample={sampleDataActive} />
+                    </div>
+                  )}
                 </div>
                 </Fragment>
                 );
               })}
 
-              {day.items.filter(item => showBacklog || !item.carriedFrom).length > (dayLimits[day.date] || 12) && <button type="button" className="p-2 text-xs font-bold text-brand-blue" onClick={() => setDayLimits(current => ({ ...current, [day.date]: (current[day.date] || 12) + 12 }))}>Show 12 more ({day.items.filter(item => showBacklog || !item.carriedFrom).length - (dayLimits[day.date] || 12)} remaining)</button>}
+              {dayItems.length > itemLimit && <button type="button" className="p-2 text-xs font-bold text-brand-blue" onClick={() => setDayLimits(current => ({ ...current, [day.date]: itemLimit + 12 }))}>Show 12 more ({dayItems.length - itemLimit} remaining)</button>}
               {composerDate === day.date ? (
                 <div className="rounded-[11px] bg-white p-2 ring-1 ring-line">
                   <div className="flex items-center gap-1">
@@ -1455,7 +1621,8 @@ export function WeeklyPlanPage({
               )}
             </div>
           </section>
-        ))}
+          );
+        })}
       </div>
 
       <PlanTagAccountsPanel
@@ -1485,6 +1652,10 @@ export function WeeklyPlanPage({
           error={recordError}
           existingActivity={recordedActivity}
           captureOptions={captureOptions}
+          activityDate={recordDate}
+          onDateChange={setRecordDate}
+          quoteReference={captureContext?.quote?.quoteId}
+          blockedReason={recordBlocked}
           promises={promiseLedger.commitments.filter(promise => promise.status === 'open' && promise.commitmentParty === 'self' && promise.sourceType !== 'system_rule'
             && accountKey(promise.accountName) === accountKey(planItemAccountName(recordingItem, opportunities)))
             .map(promise => ({ id: promise.id, label: promise.commitmentText }))}

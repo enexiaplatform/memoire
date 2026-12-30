@@ -4,6 +4,8 @@
   "version": "0.0.0",
   "type": "module",
   "scripts": {
+    "enexia:local": "vite build --mode enexia-local && vite preview --host localhost --port 4924 --strictPort",
+    "enexia:check": "node scripts/enexia-release.mjs",
     "dev": "vite",
     "build": "npm run build:server && tsc -b && vite build && npm run prerender",
     "build:server": "node scripts/build-commercial-server.mjs",

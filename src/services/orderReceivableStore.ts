@@ -61,7 +61,7 @@ export function loadOrderReceivables(): OrderReceivableRecord[] {
   }
 }
 
-export async function loadOrderReceivablesForWorkspace(userId?: string | null, sampleDataActive = false) {
+export async function loadOrderReceivablesForWorkspace(userId?: string | null, sampleDataActive = false, options: { requireCloud?: boolean } = {}) {
   if (!userId || sampleDataActive) return loadOrderReceivables();
   const assertCurrent = guardLocalWorkspaceScope(userId);
   try {
@@ -93,7 +93,7 @@ export async function loadOrderReceivablesForWorkspace(userId?: string | null, s
     return loadOrderReceivables();
   } catch (error) {
     assertCurrent();
-    if (error instanceof ReceiptIntegrityError || error instanceof PaymentScheduleIntegrityError) throw error;
+    if (options.requireCloud || error instanceof ReceiptIntegrityError || error instanceof PaymentScheduleIntegrityError) throw error;
     return loadOrderReceivables();
   }
 }

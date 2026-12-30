@@ -87,7 +87,7 @@ function persistSupplierCommitments(records: SupplierCommitmentRecord[], syncClo
   return sanitized;
 }
 
-function sanitizeSupplierCommitment(value: unknown): SupplierCommitmentRecord | null {
+export function sanitizeSupplierCommitment(value: unknown): SupplierCommitmentRecord | null {
   if (!value || typeof value !== 'object') return null;
   const candidate = value as Partial<SupplierCommitmentRecord>;
   const label = typeof candidate.label === 'string' ? candidate.label.trim() : '';

@@ -578,6 +578,20 @@ export function createPaymentReceipt(input: {
   };
 }
 
+export async function referencedPaymentReceipt(
+  opportunityId: string,
+  reference: string,
+  input: Parameters<typeof createPaymentReceipt>[0],
+): Promise<PaymentReceipt> {
+  const trimmed = reference.trim();
+  if (!trimmed) return createPaymentReceipt(input);
+  if (trimmed.length > 100) throw new Error('Use a payment reference of at most 100 characters.');
+  const bytes = new TextEncoder().encode(JSON.stringify([opportunityId, trimmed]));
+  const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
+  const key = Array.from(digest, byte => byte.toString(16).padStart(2, '0')).join('');
+  return createPaymentReceipt({ ...input, id: 'rc-ref-' + key, note: trimmed });
+}
+
 export function sanitizeReceipts(value: unknown): PaymentReceipt[] {
   if (!Array.isArray(value)) return [];
   return uniquePaymentReceipts(value.flatMap((entry) => {

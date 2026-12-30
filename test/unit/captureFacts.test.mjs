@@ -360,6 +360,26 @@ describe('commitCapturedFacts - partial failure is honest and retry is safe', ()
     assert.equal(rows[0].accountId,'acct-1');assert.equal(rows[0].opportunityId,'opp-1');
   });
 
+  test('a first-session promise uses the confirmed Activity customer without creating a deal', async () => {
+    const accountName = 'Fictional Northbridge Lab';
+    const draft = parseCapture({
+      rawCapture: 'I agreed to send the revised quotation on December 4.',
+      captureDate: '2026-12-02',
+      confirmedActivityAccount: accountName,
+      context: { accounts: [], opportunities: [], objections: [], stakeholders: [], openCommitments: [],
+        evidence: [], reportingCurrency: 'USD' },
+    });
+    const fact = draft.facts.find(row => row.kind === 'commitment');
+    assert.deepEqual(fact.target, { accountName, opportunityId: null, opportunityName: '' });
+    const result = await commitCapturedFacts({ ...draft, facts: [{ ...fact, status: 'accepted' }] }, commitContext);
+    assert.equal(result.outcomes[0].ok, true);
+    const [promise] = JSON.parse(window.localStorage.getItem('memoire.commercialCommitments.v1'));
+    assert.equal(promise.accountName, accountName);
+    assert.equal(promise.opportunityId, null);
+    assert.equal(promise.sourceId, commitContext.sourceActivityId);
+    assert.equal(promise.currentDueDate, '2026-12-04');
+  });
+
   test('34. and 35. the ones that land are reported, the one that fails stays retryable', async () => {
     const result = await commitCapturedFacts(
       changeSet([commitFact('c-1'), orphanValue('v-1'), commitFact('c-2')]),

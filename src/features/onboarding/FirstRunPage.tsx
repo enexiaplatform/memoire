@@ -146,12 +146,11 @@ export function FirstRunPage() {
               <section aria-labelledby="first-run-loop-heading">
                 <p className="text-xs font-bold uppercase tracking-[0.18em] text-brand-blue">Welcome to Memoire</p>
                 <h1 id="first-run-loop-heading" className="mt-3 font-display text-3xl font-black leading-tight tracking-tight text-ink sm:text-4xl">
-                  Record it once. Nothing goes quiet after that.
+                  Capture the conversation. Choose the next step.
                 </h1>
                 <p className="mt-4 max-w-xl text-[15px] leading-7 text-gray-600">
-                  Memoire is a personal commercial control tower. You write down what happened with a customer one
-                  time, and it becomes that account&rsquo;s memory, the next commitment you owe, and the warning when
-                  that commitment is about to be forgotten.
+                  Write down what happened with a customer to build that account&rsquo;s history. Memoire suggests
+                  follow-ups from what you recorded. Review the evidence and choose which action belongs in Plan.
                 </p>
 
                 <ol className="mt-8 space-y-3">
