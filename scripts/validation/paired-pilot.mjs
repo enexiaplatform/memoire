@@ -176,6 +176,7 @@ function client(env) {
       setHeader: (name, value) => result.set(name, value),
       status(status) { return { json: data => { response = Response.json(data, { status, headers: result }); } }; },
     });
+    assert.notEqual(response.status, 429, 'Pilot reached the request limit for ' + query.resource);
     assert.match(response.headers.get('cache-control'), /no-store/);
     return response;
   };
@@ -1078,8 +1079,11 @@ async function verifyGovernance(north, south) {
   assert.equal(ai.governance.restrictAI, true);
   assert.equal(ai.audit[0].operation, 'guard');
   assert.equal((await north.manage(command)).status, 409);
-  assert.equal((await north.reader.capabilities()).copilot, 'local');
-  assert.equal((await north.reader.capabilities()).agentSpaces, undefined);
+  // Use the actual workspace projection for both AI controls in one read.
+  const workspace = async () => (await read(north.me())).workspaces[0];
+  const blocked = await workspace();
+  assert.equal(blocked.copilot, 'local');
+  assert.equal(blocked.agents, undefined);
   const rights = await read(north.atlasAdmin({ action: 'access' }));
   assert.ok(!rights.features.includes('generation') && !rights.features.includes('agents'));
   assert.ok(ai.features.includes('generation') && ai.features.includes('agents'));
@@ -1088,14 +1092,14 @@ async function verifyGovernance(north, south) {
   assert.equal(stopped.governance.pauseConnections, true);
   assert.deepEqual((await read(north.atlasAdmin({ action: 'workspace' }))).apps, ['atlas']);
   assert.deepEqual((await read(north.manage({ action: 'access' }))).features, []);
-  assert.equal((await north.search('pilot')).status, 403);
+  assert.equal((await north.links()).status, 403);
   assert.equal((await north.discover('pilot')).status, 404);
   assert.equal((await north.atlasAdmin({ action: 'launch', expected, revision: stopped.revision, target: 'memoire' })).status, 403);
   assert.deepEqual(await read(south.atlasAdmin({ action: 'workspace' })), other);
   assert.equal((await south.search('pilot')).status, 200);
 
   const resume = await read(north.atlasAdmin({ ...pause, enabled: false, revision: stopped.revision }));
-  assert.equal((await north.reader.capabilities()).copilot, 'local');
+  assert.equal((await workspace()).copilot, 'local');
   const review = { action: 'attest', confirmed: true, expected, revision: resume.revision, scope: resume.governance.scope };
   assert.equal((await north.atlasAdmin({ ...review, scope: '0'.repeat(64) })).status, 409);
   const receipt = await read(north.manage(review));
@@ -1115,7 +1119,8 @@ async function verifyGovernance(north, south) {
   const restored = await read(north.atlasAdmin({ ...command, revision: fresh.revision, enabled: false }));
   assert.equal(restored.governance.current, false);
   assert.equal((await north.atlasAdmin(query)).status, 409);
-  assert.equal((await north.reader.capabilities()).copilot, 'groq');
-  assert.deepEqual((await north.reader.capabilities()).agentSpaces, [teams[0].pin.workspaceId]);
+  const resumed = await workspace();
+  assert.equal(resumed.copilot, 'groq');
+  assert.equal(resumed.agents, true);
   console.log('PASS tenant safeguards, AI controls, owner reviews, expiry, audit and redacted evidence across both hosts');
 }
