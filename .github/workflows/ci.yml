@@ -8,7 +8,7 @@ name: CI
 
 on:
   push:
-    branches: [main, master]
+    branches: [main, master, codex/memoire-beta]
   pull_request:
   workflow_dispatch:
 
@@ -46,3 +46,108 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run check
+
+  plan-completion-postgrest:
+    if: github.head_ref != 'codex/memoire-integration-verification' && github.ref_name != 'codex/memoire-integration-verification'
+    name: Plan completion on PostgreSQL and PostgREST
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    services:
+      pg:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_PASSWORD: fixture
+        ports:
+          - 55432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: node scripts/verify-plan-completion-postgrest.mjs
+        env:
+          PLAN_TEST_PG_CONTAINER: ${{ job.services.pg.id }}
+      - if: failure()
+        run: docker logs plan-completion-postgrest
+      - run: npm ci
+      - name: Smoke test with the runner's installed Chrome
+        run: |
+          google-chrome --version
+          node scripts/verify-plan-completion-browser.mjs --system-chrome
+      - name: Rehearse the commercial journey and first session in Chrome
+        if: github.event_name == 'push' && github.ref_name == 'codex/memoire-beta'
+        run: |
+          env -i PATH="$PATH" HOME="$HOME" CI=true npm run build
+          env -i PATH="$PATH" HOME="$HOME" CI=true npm run preview -- --host 127.0.0.1 --port 4924 --strictPort > "$RUNNER_TEMP/memoire-journey-vite.log" 2>&1 &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true' EXIT
+          for attempt in {1..30}; do
+            if curl --silent --fail http://127.0.0.1:4924/ > /dev/null; then break; fi
+            sleep 1
+          done
+          curl --silent --fail http://127.0.0.1:4924/ > /dev/null
+          MEMOIRE_JOURNEY_EVIDENCE="$RUNNER_TEMP/memoire-journey" node scripts/verify-commercial-closed-loop-browser.mjs --system-chrome
+          MEMOIRE_JOURNEY_EVIDENCE="$RUNNER_TEMP/memoire-activation" node scripts/verify-commercial-closed-loop-browser.mjs --system-chrome --activation-only
+          node scripts/verify-founder-audit-browser.mjs --system-chrome
+          MEMOIRE_BETA_EVIDENCE="$RUNNER_TEMP/memoire-beta-evidence" node scripts/verify-beta-browser.mjs --system-chrome
+          MEMOIRE_FOUNDER_EVIDENCE="$RUNNER_TEMP/memoire-founder-day.json" node scripts/verify-founder-commercial-day.mjs --system-chrome
+      - uses: actions/upload-artifact@v4
+        if: always() && github.event_name == 'push' && github.ref_name == 'codex/memoire-beta'
+        with:
+          name: commercial-journey-chrome
+          path: |
+            ${{ runner.temp }}/memoire-journey*.json
+            ${{ runner.temp }}/memoire-activation.json
+            ${{ runner.temp }}/memoire-founder-day.json
+            ${{ runner.temp }}/memoire-journey-vite.log
+            ${{ runner.temp }}/memoire-beta-evidence/
+          retention-days: 7
+
+  plan-completion-ephemeral:
+    name: PR-01 ephemeral Auth and browser integration
+    if: github.repository == 'enexiaplatform/memoire' && github.event_name == 'push' && github.ref_name == 'codex/memoire-beta'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    services:
+      pg:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_PASSWORD: ephemeral-bootstrap
+        ports:
+          - 127.0.0.1:55432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci
+      - run: npx playwright install chromium
+      - name: Run disposable integration without repository secrets
+        run: |
+          env -i PATH="$PATH" HOME="$HOME" CI=true GITHUB_SHA="$CANDIDATE_SHA" \
+            PLAN_TEST_PG_CONTAINER="$PG_CONTAINER" node scripts/staging/ephemeral-pr01.mjs
+        env:
+          CANDIDATE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          PG_CONTAINER: ${{ job.services.pg.id }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: pr01-ephemeral-integration
+          path: ephemeral-evidence/pr01.json
+          if-no-files-found: warn
+          retention-days: 1

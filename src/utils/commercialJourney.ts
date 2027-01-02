@@ -4,7 +4,7 @@ import type { QuoteRecord } from '../services/quoteStore.ts';
 import type { SalesActivityRecord } from '../services/salesActivityStore.ts';
 import { buildMoneyFlow, type MoneyFlowInput } from './moneyFlow.ts';
 import { classifyOpportunitySilence } from './proactiveNudges.ts';
-import { normalizeEntityName } from './accountIdentity.ts';
+import { matchesOpportunityReference } from './accountIdentity.ts';
 import { compareBusinessDateDesc,
   formatSafeBusinessDate, isValidBusinessDate, sanitizeBusinessDate, todayDateKey } from './safeDate.ts';
 
@@ -23,6 +23,7 @@ export type CommercialJourneySnapshot = {
   blocker: string;
   nextCommitment: { action: string; date: string } | null;
   moneyStatus: string;
+  moneyReview: { label: string; href: string; suggestion: string | null } | null;
   riskStatus: string;
 };
 
@@ -47,22 +48,26 @@ export function buildCommercialJourneySnapshot(input: JourneyInput): CommercialJ
   const today = sanitizeBusinessDate(input.today) || todayDateKey();
   const { opportunity } = input;
 
-  const flow = buildMoneyFlow({ ...input, opportunities: [opportunity], quotes: input.quotes.filter(quote => quote.opportunityId ? quote.opportunityId === opportunity.id : normalize(quote.accountName)===normalize(opportunity.accountName)&&normalize(quote.opportunityName)===normalize(opportunity.opportunityName)), today });
-  const accountKey = normalize(opportunity.accountName);
-  const moneyThread = flow.threads.find((thread) => thread.id !== `opp-${opportunity.id}`
-    && normalize(thread.accountName) === accountKey) || null;
+  const quotes = input.quotes.filter(quote => matchesOpportunityReference(opportunity, quote));
+  const flow = buildMoneyFlow({ ...input, opportunities: [opportunity], quotes, today });
+  const moneyThread = flow.threads.find(thread => thread.stage !== 'Opportunity') || null;
+  const moneySource = moneyThread?.source;
+  const collection = moneyThread?.stage === 'Pending payment' || moneyThread?.stage === 'Paid';
+  const draft = moneyThread ? undefined : quotes.filter(quote => !quote.__deleted && quote.status === 'Draft')
+    .sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || '') || a.id.localeCompare(b.id))[0];
 
-  const silence = classifyOpportunitySilence(opportunity, input.activities, today);
-  const lastTouchActivity = input.activities
-    .filter((activity) => isValidBusinessDate(activity.activityDate)
-      && (activity.linkedOpportunityId === opportunity.id
-        || (accountKey !== ''
-          && (normalize(activity.accountName) === accountKey || normalize(activity.linkedAccountName) === accountKey))))
+  const activities = input.activities.filter(activity => activity.linkStatus !== 'Ignored'
+    && isValidBusinessDate(activity.activityDate) && activity.activityDate <= today
+    && matchesOpportunityReference(opportunity, { opportunityId: activity.linkedOpportunityId,
+      accountName: activity.linkedAccountName || activity.accountName,
+      opportunityName: activity.linkedOpportunityName || activity.opportunityName }));
+  const silence = classifyOpportunitySilence(opportunity, activities, today);
+  const lastTouchActivity = activities
     .sort((a, b) => compareBusinessDateDesc(a.activityDate, b.activityDate))[0] || null;
 
   const openObjection = input.objections
     .filter((objection) => objection.status === 'Open'
-      && (objection.opportunityId === opportunity.id || normalize(objection.accountName) === accountKey))
+      && matchesOpportunityReference(opportunity, objection))
     .sort((a, b) => (a.impact === 'High' ? -1 : 1) - (b.impact === 'High' ? -1 : 1))[0] || null;
 
   const soloPosition = deriveSoloPosition(moneyThread?.stage || null, opportunity.stage);
@@ -88,7 +93,15 @@ export function buildCommercialJourneySnapshot(input: JourneyInput): CommercialJ
       : null,
     moneyStatus: moneyThread
       ? `${moneyThread.stage}${moneyThread.stuck ? ` - stuck: ${moneyThread.stuckReason}` : ''}`
-      : 'No quote yet',
+      : draft ? 'Draft quotation' : 'No quote yet',
+    moneyReview: moneySource && moneyThread ? {
+      label: moneySource.kind === 'quote' ? 'Open quotation' : collection ? 'Open collection record' : 'Open order checkpoints',
+      href: moneySource.kind === 'quote'
+        ? `/app/quotes?quoteId=${encodeURIComponent(moneySource.id)}`
+        : `/app/revenue?${new URLSearchParams(collection
+          ? { view: 'collections', orderId: moneySource.id } : { orderId: moneySource.id })}`,
+      suggestion: moneyThread.stage === 'Paid' ? null : moneyThread.nextAction,
+    } : draft ? { label: 'Open draft quotation', href: `/app/quotes?quoteId=${encodeURIComponent(draft.id)}`, suggestion: null } : null,
     riskStatus: buildRiskStatus(silence.status, silence.daysQuiet, opportunity),
   };
 }
@@ -161,9 +174,4 @@ function buildRiskStatus(
 export function formatJourneyCommitment(commitment: CommercialJourneySnapshot['nextCommitment']) {
   if (!commitment) return 'No next commitment';
   return commitment.date ? `${commitment.action} - ${formatSafeBusinessDate(commitment.date)}` : commitment.action;
-}
-
-/** The canonical rule, not a local lowercase - see accountIdentity.ts. */
-function normalize(value?: string) {
-  return normalizeEntityName(value || '');
 }

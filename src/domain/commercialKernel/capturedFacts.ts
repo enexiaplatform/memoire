@@ -234,6 +234,8 @@ export type CaptureParseInput = {
    * any caller that has not been taught about scope.
    */
   scope?: { accountName: string; opportunityId: string | null; opportunityName: string };
+  /** Confirmed name on the saved Activity for account-level commitments. */
+  confirmedActivityAccount?: string;
   /**
    * The business day the note describes. Every relative date - "Friday",
    * "tomorrow" - is resolved against this and nothing else, so the same note

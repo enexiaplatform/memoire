@@ -5,7 +5,9 @@ import {
   buildReceivables,
   createOrderReceivableRecord,
   createPaymentReceipt,
+  referencedPaymentReceipt,
   sanitizeReceipts,
+  uniquePaymentReceipts,
 } from '../../src/utils/receivables.ts';
 
 /**
@@ -20,6 +22,19 @@ import {
  */
 
 const TODAY = '2026-08-06';
+
+test('a payment reference deduplicates only within its exact order and rejects conflicting evidence', async () => {
+  const input = { amount: 400, currency: 'USD', receivedOn: TODAY };
+  const first = await referencedPaymentReceipt('scanner', 'ABC-01', input);
+  const replay = await referencedPaymentReceipt('scanner', ' ABC-01 ', input);
+  const otherOrder = await referencedPaymentReceipt('microscope', 'ABC-01', input);
+  const conflict = await referencedPaymentReceipt('scanner', 'ABC-01', { ...input, amount: 450 });
+  assert.deepEqual(replay, first);
+  assert.notEqual(otherOrder.id, first.id);
+  assert.equal(first.note, 'ABC-01');
+  assert.deepEqual(uniquePaymentReceipts([first, replay]), [first]);
+  assert.throws(() => uniquePaymentReceipts([first, conflict]), /Conflicting/);
+});
 
 const order = (opportunityId, overrides = {}) => ({
   opportunityId,
